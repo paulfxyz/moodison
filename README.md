@@ -2,6 +2,23 @@
   <img src="docs/img/hero.svg" alt="The word Madison glows, bursts into confetti and becomes Moodison, whose two o's are a pair of smiling eyes" width="720">
 </p>
 
+<p align="center">
+  <a href="https://github.com/paulfxyz/moodison/actions/workflows/tests.yml"><img src="https://github.com/paulfxyz/moodison/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+  <img src="https://img.shields.io/badge/version-0.2.0-2f9e77" alt="Version 0.2.0">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0 licence"></a>
+  <img src="https://img.shields.io/badge/python-3.12-3776AB?logo=python&amp;logoColor=white" alt="Python 3.12">
+  <img src="https://img.shields.io/badge/FastAPI-009688?logo=fastapi&amp;logoColor=white" alt="FastAPI">
+  <img src="https://img.shields.io/badge/SQLite-003B57?logo=sqlite&amp;logoColor=white" alt="SQLite">
+  <img src="https://img.shields.io/badge/tests-122%20passing-2f9e77" alt="122 tests">
+  <img src="https://img.shields.io/badge/benchmark-50%2C000%20cells-f5a623" alt="Benchmarked on 50,000 cells">
+  <br>
+  <img src="https://img.shields.io/badge/budget-%245%E2%80%9350%20a%20day%20per%20campaign-f5a623" alt="$5 to $50 a day per campaign">
+  <img src="https://img.shields.io/badge/automation-off%20by%20default-555" alt="Automation off by default">
+  <img src="https://img.shields.io/badge/models-via%20Runware-8a63d2" alt="Models via Runware">
+  <a href="https://github.com/zernio-dev/madison"><img src="https://img.shields.io/badge/best%20friend-Madison-e05d9c" alt="Best friend: Madison"></a>
+  <img src="https://img.shields.io/badge/mood-%F0%9F%99%82%20cheerful-2f9e77" alt="Mood: cheerful">
+</p>
+
 <h3 align="center">Madison keeps the ads in check. Moodison keeps the mood (and the margins) up.</h3>
 
 <p align="center">
@@ -20,6 +37,14 @@ Moodison and Madison are best friends, not rivals. Madison (by [Zernio](https://
 <p align="center">
   <img src="docs/img/dashboard.png" alt="The Moodison dashboard on its Portfolio tab: decision groups, a campaign batch awaiting approval and the cell allocator plan, with tabs for findings, approvals, ledger, decisions, allocator, experiments, settings and the audit log" width="100%">
 </p>
+
+**Contents:** [Why penny campaigns](#why-penny-campaigns) · [What each friend is good at](#what-each-friend-is-good-at) · [Penny campaigns at scale](#penny-campaigns-at-scale) · [How the factory works](#how-the-factory-works) · [A morning with Moodison](#a-morning-with-moodison) · [How a decision is made](#how-a-decision-is-made) · [Quick start](#quick-start) · [Architecture](#architecture) · [Safety model](#safety-model) · [Checks](#checks) · [FAQ](#faq) · [Roadmap](#roadmap) · [Contributing](#contributing)
+
+## Why penny campaigns
+
+Big campaigns hide their losers. A $2,000-a-day campaign that targets "travel eSIM" in ten countries can be profitable on average while half its money goes to people who never buy. A penny campaign does the opposite: one package, one country, one moment, one angle, on one network, for $5 to $50 a day. Each one is cheap to try and cheap to stop, and it answers a clear question: does this exact slice pay?
+
+The catch is that one penny campaign proves almost nothing. Three sales or zero sales on $40 is mostly luck. Moodison exists to run many of them together, read them as one portfolio, and only move money when the evidence is real. It is the bookkeeper, the statistician and the safety officer, so the people running the ads can stay cheerful.
 
 ## What each friend is good at
 
@@ -80,6 +105,25 @@ moodison factory approve --batch b5b4a77b89a --hash <manifest hash>
 ```
 
 The demo seeds one draft batch, `canada-family-winter`: 48 cells and a worst case of $451.25 a day, waiting on the Portfolio tab.
+
+## A morning with Moodison
+
+1. **Overnight**, the scheduler syncs spend from the networks and orders from your shop webhook, then runs every check. Nothing changes in your ad accounts on its own: automation is off by default.
+2. **At 8:00** the brief answers three questions in plain words: how much cash was at risk yesterday, which sources made contribution after every cost, and which decisions now have enough evidence. Every number in it comes from the ledger; the model only polishes the sentences and is not allowed to add a number.
+3. **The Portfolio tab** shows a few decision cards instead of a wall of alerts, for example "cut 3 Google cells on the Alps angle: $41 at stake" or "scale A01: 97% likely under its cap". Each card says what it will change and why.
+4. **You approve** the cards you agree with by quoting their hash. Moodison re-reads each campaign first; if anything moved since the proposal (a new sale, a budget edit) the change goes stale instead of running.
+5. **The factory** can draft tomorrow's batch: new cells from your angle template, created paused, released to 5%, then 25%, then 100% of the batch as each stage passes its checks.
+6. **Every action** lands in the hash-chained audit log. `moodison audit-verify` proves nobody edited it.
+
+## How a decision is made
+
+Take cell A03, with a $14 cost-per-sale cap.
+
+- **On its own**, with a neutral prior, the posterior says "stop" at $28 with no sale, at $52.36 with one sale and at $74.20 with two (the kill table in [docs/statistics.md](docs/statistics.md)). One sale moves the bar a long way, which is why a single lucky or unlucky day never decides anything.
+- **Pooling** then adjusts the prior. If cells that share A03's package, country, network or angle sell well, A03 starts optimistic and gets a little longer; if they sell poorly, it starts pessimistic and stops sooner. A brand-new cell is never blind.
+- **Portfolio control** comes last. A cell that truly sells at exactly its cap still shows zero sales at 2× the cap about 13.5% of the time, so across hundreds of cells some "obvious losers" are just unlucky. Kills are chosen so that the expected share of wrong ones stays under 5%, and a 5% holdout of would-be kills keeps running to measure that error.
+- **The card** says kill, wait or scale, shows the probability and, for wait, the dollars needed before the next decision. A kill stages a pause for a person to approve. Any cell that reaches 3× its cap with no sale is stopped regardless, as a money stop.
+- **To scale**, a cell needs enough matured sales, a high probability of beating its cap and positive contribution after commissions. Increases always need a person.
 
 ## Quick start
 
@@ -206,6 +250,31 @@ Twenty-five checks, ported from Madison's catalogue and scaled to budgets of $5 
 - **Tracking:** data-freshness, funnel-step-drop, click-to-lp-loss, purchase-reconciliation, tracking-break
 
 The statistics behind kill and scale, with the kill table, are in [docs/statistics.md](docs/statistics.md).
+
+## FAQ
+
+**Does Moodison spend my money by itself?** No. Automation is off by default. When you turn it on, only the checks you name may act, only to cut or pause, and the kill switch beats everything. Budget increases and resumes always need a person.
+
+**Do I need Zernio?** No. The demo runs with no keys, and spend can come from CSV exports of any network. Zernio is the easiest way to read and pause campaigns on many networks with one key; direct network adapters are on the roadmap.
+
+**What do the language models cost?** Very little, by design. Every money decision is plain Python. Models write briefs, ad copy, angle ideas and translations through Runware, with a cache and a daily model budget. Without a `RUNWARE_API_KEY`, Moodison runs on rules only.
+
+**Can I use it for partners and creators without ads?** Yes. The ledger ranks pay-on-sale partners and creators on profit per order on their own or next to ads, and flags orders that two channels claim.
+
+**Is it ready for production?** It is v0.2: the ledger, statistics, checks, safety kernel and factory are tested (122 tests plus a 50,000-cell benchmark), but real campaign creation on live networks is not built yet, and network limits are placeholders. Treat it as a careful co-pilot, not an autopilot.
+
+**Why the name?** Madison keeps the ads in check. Her best friend Moodison keeps the mood (and the margins) up. The two o's are eyes; they blink when nobody is looking.
+
+## Contributing
+
+Issues and pull requests are welcome, especially:
+
+- direct adapters for Google Ads, Microsoft Advertising, Meta, Reddit and TikTok;
+- verified network limits (minimum budgets, learning phases, account caps), with a source link;
+- new checks, with the formula, a default and a test;
+- translations of the dashboard.
+
+Run `pytest` before opening a pull request. Keep money logic deterministic: models may write words, never numbers. And if you work on Madison, borrow anything you like; that is what friends are for.
 
 ## Roadmap
 
