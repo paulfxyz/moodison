@@ -1,0 +1,5 @@
+date,platform,campaign_id,campaign,cell,spend,impressions,clicks,conversions
+2026-12-28,google,g-101,NR_google_W1_A01_canada-family,A01,10.40,820,31,1
+2026-12-29,google,g-101,NR_google_W1_A01_canada-family,A01,11.10,910,35,2
+2026-12-28,meta,m-301,NR_meta_W1_A03_japan-group,A03,4.20,2100,18,0
+2026-12-29,meta,m-301,NR_meta_W1_A03_japan-group,A03,3.95,1980,16,0

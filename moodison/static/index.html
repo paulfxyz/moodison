@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moodison</title>
+<link rel="icon" href="/static/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><img src="/static/logo.svg" alt="" width="30" height="30"><span>Moodison</span><small id="ver"></small></div>
+  <div class="switches">
+    <span id="auto" class="chip"></span>
+    <button id="kill" class="btn"></button>
+    <button id="estop" class="btn danger" title="Pause every active campaign now">Emergency stop</button>
+    <button id="sweep" class="btn">Run sweep</button>
+  </div>
+</header>
+<section id="kpis" class="kpis"></section>
+<section id="feeds" class="feeds"></section>
+<nav id="tabs">
+  <button data-tab="portfolio" class="on">Portfolio</button>
+  <button data-tab="findings">Findings</button>
+  <button data-tab="approvals">Approvals</button>
+  <button data-tab="ledger">Ledger</button>
+  <button data-tab="decisions">Decisions</button>
+  <button data-tab="allocator">Allocator</button>
+  <button data-tab="experiments">Experiments</button>
+  <button data-tab="settings">Settings</button>
+  <button data-tab="audit">Audit log</button>
+</nav>
+<main id="view"></main>
+<footer>Rules decide, people approve. Numbers come from the ledger; models only write.</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>

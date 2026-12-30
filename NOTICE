@@ -1,0 +1,51 @@
+Moodison
+Copyright 2026 Paul Fleury
+
+This product is derived from Madison (https://github.com/zernio-dev/madison),
+Copyright Zernio, licensed under the Apache License, Version 2.0.
+
+"Madison" and "Zernio" are names of their respective owners. Moodison is an
+independent companion project. It is not made, endorsed or supported by Zernio.
+
+What was borrowed from Madison
+------------------------------
+- The check catalogue and its ideas (spend pace, zero delivery, status changes,
+  CPC spike and drift, frequency, budget limits, wasted search terms and
+  keywords, negative conflicts, off-target searches, tracking checks), from
+  docs/user/check-defaults.md.
+- The staged-proposal and approval pattern, the single pause-all switch and
+  severity-based findings.
+- The company-brain idea (one file of facts that models may quote).
+- The structure of the writing skills: daily brief (from monitoring-review),
+  weekly review, ad copy (context sheet, techniques, platform limits), landing
+  audit, and search-term triage (from keyword-audit).
+- The Zernio Ads API usage described in docs/internals/building-on-zernio.md.
+
+What changed
+------------
+- Rewritten from TypeScript, Node and Postgres to Python 3.12, FastAPI and
+  SQLite (WAL) in a single process and container.
+- New: an append-only order ledger with contribution margin per order (COGS,
+  discounts, payment fees, refunds, partial refunds, commission), attribution
+  precedence and commission holds for paid-click and partner-code collisions.
+- New: partners and creators as acquisition channels ranked with ads on profit
+  per acquisition dollar.
+- New: Gamma-Poisson kill and scale decisions on matured spend, the kill table,
+  Beta conversion rates, sample size and minimum detectable effect.
+- New: exposure at four cap levels with reporting lag and Google's 2x daily
+  overdelivery; budget increases blocked at any cap.
+- New: data-freshness interlock (stale feeds make checks UNKNOWN), proposal
+  expiry, re-read before execution, atomic claim, idempotency keys,
+  verification, emergency stop, and a hash-chained append-only audit log.
+- New checks: contribution-guard, exposure-guard, bayes-kill, bayes-scale,
+  cpc-affordability, refund-spike, partner-code-collision, data-freshness,
+  funnel-step-drop, click-to-lp-loss, purchase-reconciliation, geo-leak,
+  term-cpc-outlier.
+- Madison's fixed money thresholds rescaled to CPA caps for budgets of $5-50/day;
+  budget-limited reported only for cells that make money.
+- New: Thompson-sampling allocator (recommendations only), experiment memory,
+  decision replay, MCP endpoint, CLI, synthetic demo data.
+- Models: routed through Runware with a daily budget; model text containing a
+  number not present in the rules' text is rejected.
+- Not included: Madison's chat, its web app, its skills library beyond the five
+  prompts above, and its Postgres schema.

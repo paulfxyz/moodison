@@ -1,0 +1,26 @@
+# A campaign factory template. See docs/factory.md.
+id = "canada-spring"
+version = 1
+networks = ["google", "meta", "reddit"]
+daily_budget = 5.0
+cpa_cap = 18.0
+max_cells = 60
+
+[axes]
+package  = ["ca4", "ca5"]
+country  = ["US", "CA", "GB"]
+moment   = ["spring-break", "easter"]
+audience = ["family", "students"]
+language = ["en", "fr"]
+angle    = ["value", "no-roaming-bill", "set-up-at-home", "keep-whatsapp"]
+
+[[exclude]]
+country  = "US"
+language = "fr"
+
+[[exclude]]
+country  = "GB"
+language = "fr"
+
+[copy]
+headline = "{package} eSIM for {audience} trips: {angle}"

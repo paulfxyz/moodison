@@ -1,0 +1,29 @@
+# Copy to fly.toml and set your app name. Secrets go in `fly secrets set`, never in this file.
+# The server refuses to start on 0.0.0.0 without API tokens:
+#   fly secrets set MOODISON_API_TOKENS="alex:admin:...,agent:operator:..." MOODISON_WEBHOOK_SECRET=... ZERNIO_API_KEY=... RUNWARE_API_KEY=...
+app = "moodison-example"
+primary_region = "lhr"
+
+[build]
+
+[env]
+  MOODISON_DB = "/data/moodison.db"
+
+[[mounts]]
+  source = "moodison_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"   # the scheduled sweep needs the machine running
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    path = "/api/health"
+    interval = "30s"
+    timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
