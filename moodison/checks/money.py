@@ -2,6 +2,8 @@
 refunds and partner collisions. These read our own orders, not platform-reported conversions."""
 from __future__ import annotations
 
+import math
+
 from .. import clock, stats
 from ..safety import exposure
 from ..safety import is_active as safety_active
@@ -49,12 +51,13 @@ def contribution_guard(ctx: Ctx):
 def sibling_cut(e: dict, members: dict, min_budget: float) -> dict:
     """Scale every campaign under one cap so the level's worst case fits the cap.
 
-    Headroom H = cap - spent - lag is shared in proportion to what each campaign could still spend:
+    Headroom H = cap - spent - lag - reserved is shared in proportion to what each campaign could still spend:
         b_i' = min(b_i, (spent_i + lag_i + H * poss_i / sum(poss)) / od_i)
     A budget is never raised; a campaign whose new budget is under `min_budget` is paused instead.
     Returns {campaign_id: {"action": "set_budget", "daily_budget": x} | {"action": "pause"}}.
     """
-    H = max(e["cap"] - e["spent"] - e["lag"], 0.0)
+    # v0.3: approved increases that the network has not confirmed yet hold headroom too
+    H = max(e["cap"] - e["spent"] - e["lag"] - (e.get("reserved") or 0.0), 0.0)
     tot = sum(m["possible"] for m in members.values())
     out = {}
     for cid, m in members.items():
@@ -144,9 +147,19 @@ def bayes_kill(ctx: Ctx):
             p_above = d.get("p_cpa_above_cap", 0.0)
             title = (f"Cell {cell}: budget exhausted, no ad sale after {n['matured_spend'] / c['cpa_cap']:.1f} caps"
                      if d["decision"] == "budget_exhausted" else f"Cell {cell}: {p_above:.0%} likely above the ${c['cpa_cap']:.0f} cap")
+            price = ""
+            if d.get("kill_regret") is not None:
+                price = (f" Priced regret: if the cell is in fact fine, pausing gives up about ${d['kill_regret']:.2f} of profit over "
+                         f"{ctx.s['bayes-kill']['regret_horizon_days']} days.")
+            tr = d.get("trickle")
+            if tr:
+                price += f" Keep-alive trickle offered: {tr['why']}."
+                prop = {"action": "set_budget", "campaign_ids": ids, "params": {"daily_budget": tr["daily_budget"]}, "kind": "performance"}
+            else:
+                prop = {"action": "pause", "campaign_ids": ids, "kind": "performance"}
             out.append(Finding("bayes-kill", "critical", cell, title,
-                               f"{n['ads_sales']} ad sale(s) on ${n['matured_spend']:.2f} matured spend (lag P90 {ctx.lag_hours:.0f}h).{note}",
-                               cell=cell, data=d, propose={"action": "pause", "campaign_ids": ids, "kind": "performance"}))
+                               f"{n['ads_sales']} ad sale(s) on ${n['matured_spend']:.2f} matured spend (lag P90 {ctx.lag_hours:.0f}h).{note}{price}",
+                               cell=cell, data=d, propose=prop))
         elif d["decision"] == "hold" and ids and "matur" in d.get("reason", ""):
             out.append(Finding("bayes-kill", "warning", cell, f"Cell {cell}: at the kill line, waiting for recent clicks to mature",
                                f"${n['spend']:.2f} spent, ${n['matured_spend']:.2f} matured. Hold budget; decide after the lag.",
@@ -154,10 +167,14 @@ def bayes_kill(ctx: Ctx):
     return out
 
 
-@register("bayes-scale", "Bayesian scale gate", feeds=("spend", "orders"), action="budget")
+@register("bayes-scale", "Bayesian scale gate", feeds=("spend", "orders"), action="alert")
 def bayes_scale(ctx: Ctx):
-    """Cells with enough ad sales, a high chance that true CPA is under the cap and a profit after ads: stage +20%."""
-    sp = _sp(ctx)
+    """Cells with enough decayed ad sales, a high chance that true CPA is under the cap and a profit after ads.
+
+    Evidence only (v0.3): the allocator is the one writer of target budgets, so two writers can no longer
+    compound (+20% here and +20% there). Each card carries a loss contract for the next step up.
+    """
+    from .. import contracts
     out = []
     for cell, c in ctx.cells.items():
         n = ctx.cell_numbers(cell)
@@ -169,14 +186,16 @@ def bayes_scale(ctx: Ctx):
         camps = [x for x in ctx.campaigns_of(cell) if x["daily_budget"]]
         if not camps:
             continue
-        top = max(camps, key=lambda x: x["daily_budget"])
-        new = round(top["daily_budget"] * (1 + sp["scale_step"]), 2)
+        cur = sum(x["daily_budget"] for x in camps)
+        lc = contracts.quote(ctx, cell, d, cur, cur * (1 + ctx.s["allocator"]["step_up"]))
         cpa = n["spend"] / n["ads_sales"] if n["ads_sales"] else 0.0
         out.append(Finding("bayes-scale", "info", cell, f"Cell {cell}: {d.get('p_cpa_below_cap', 0):.0%} likely under the cap on {n['ads_sales']} ad sales",
-                           f"CPA ${cpa:.2f} vs cap ${c['cpa_cap']:.0f}; profit after ads ${n['ads_contribution'] - n['spend']:.2f}. "
-                           f"Stage {top['name']} ${top['daily_budget']:.2f} -> ${new:.2f}/day (caps permitting).",
-                           top["platform"], top["id"], cell, data=d,
-                           propose={"action": "set_budget", "campaign_ids": [top["id"]], "params": {"daily_budget": new}, "kind": "performance"}))
+                           f"CPA ${cpa:.2f} vs cap ${c['cpa_cap']:.0f}; profit after ads ${d.get('profit_lifetime', 0):.2f} lifetime, "
+                           f"${d.get('recent_cash', 0):.2f} in the last {ctx.s['fdr']['recent_cash_days']} days. "
+                           f"Loss contract for ${cur:.2f} -> ${lc['new_budget']:.2f}/day: risk ${lc['risk_r']:.2f} reserved, "
+                           f"1% expected shortfall ${lc['es']:.2f} ({'within' if lc['ok'] else 'outside'} the contract). "
+                           f"Rollback if {lc['rollback']}. The allocator stages the budget.",
+                           camps[0]["platform"], camps[0]["id"], cell, data={**d, "loss_contract": lc}))
     return out
 
 
@@ -206,22 +225,74 @@ def cpc_affordability(ctx: Ctx):
     return out
 
 
+def refund_lag_hours(ctx: Ctx) -> float:
+    """P90 hours from purchase to refund, from your own refunds (default until there are enough), capped at
+    `lag_hours_max` (7 days)."""
+    rs = ctx.s["refund-spike"]
+    if "refund_lag" not in ctx._cache:
+        lags = []
+        for r in ctx.q("select b.ts bts, r.ts rts from order_events r join order_events b on b.order_id=r.order_id"
+                       " and b.event_type='purchase' where r.event_type in ('refund','partial_refund')"):
+            try:
+                lags.append((clock.parse(r["rts"]) - clock.parse(r["bts"])).total_seconds() / 3600)
+            except (TypeError, ValueError):
+                continue
+        lag = (stats.p90(lags) if len(lags) >= rs["lag_min_refunds"] else None) or rs["lag_hours_default"]
+        # capped: a burst of late refunds (fraud) must not stretch the lag until the burst itself is hidden
+        ctx._cache["refund_lag"] = min(lag, rs.get("lag_hours_max", 168))
+    return ctx._cache["refund_lag"]
+
+
 @register("refund-spike", "Refund spike", feeds=("orders",), financial=True, action="pause")
 def refund_spike(ctx: Ctx):
-    """A cell where many recent orders were refunded (device or activation problems)."""
+    """A cell whose refund rate is very likely above twice its package's rate (device or activation problems).
+
+    v0.3: Beta-Binomial against the package rate, on orders older than the refund lag P90 (a young order has
+    not had time to be refunded), so one refund in five orders no longer pauses a cell. The package rate excludes
+    the cell and is shrunk toward the shop-wide rate with `prior_orders` pseudo-orders:
+        rate_cell ~ Beta(m p_pkg + r, m (1 - p_pkg) + n - r),  critical when P(rate_cell > multiple x p_pkg) >= p.
+    """
+    import datetime as dt
     rs = ctx.s["refund-spike"]
-    since = clock.add_days(ctx.today, -rs["days"])
-    out = []
+    lag = refund_lag_hours(ctx)
+    ripe = clock.iso(clock.now() - dt.timedelta(hours=lag))
+    since = clock.add_days(ctx.today, -(rs["days"] + int(math.ceil(lag / 24))))
+    pk: dict = {}
     by: dict = {}
     for o in ctx.orders:
-        if o["date"] >= since and o["cell"]:
+        if not o["cell"] or (o["ts"] or "") > ripe:
+            continue
+        pack = (ctx.cells.get(o["cell"]) or {}).get("pack") or ""
+        x = pk.setdefault(pack, [0, 0])
+        x[0] += 1
+        x[1] += o["refunded"] > 0
+        if o["date"] >= since:
             by.setdefault(o["cell"], []).append(o)
+    out = []
     for cell, os_ in by.items():
-        ref = sum(1 for o in os_ if o["refunded"] > 0)
-        if len(os_) >= rs["min_orders"] and ref / len(os_) >= rs["rate"]:
+        n = len(os_)
+        if n < rs["min_orders"]:
+            continue
+        r = sum(1 for o in os_ if o["refunded"] > 0)
+        pack = (ctx.cells.get(cell) or {}).get("pack") or ""
+        pn, pr = pk.get(pack, [0, 0])
+        # the package without this cell, shrunk toward the shop-wide rate without this cell (a package that only this
+        # cell sells has no baseline of its own; a Laplace 1/2 there made the check unable to fire)
+        an, ar = sum(v[0] for v in pk.values()) - n, sum(v[1] for v in pk.values()) - r
+        p_all = (ar + 0.5) / (an + 1) if an > 0 else rs["floor_rate"]
+        k = rs["prior_orders"]
+        p_pkg = max((pr - r + k * p_all) / (pn - n + k), rs["floor_rate"])
+        m = rs["prior_orders"]
+        a, b = m * p_pkg + r, m * (1 - p_pkg) + n - r
+        thr = min(rs["multiple"] * p_pkg, 0.99)
+        p_high = 1 - stats.beta_cdf(thr, a, b)
+        if p_high >= rs["p"]:
             ids = [x["id"] for x in ctx.campaigns_of(cell)]
-            out.append(Finding("refund-spike", "critical", cell, f"Cell {cell}: {ref} of {len(os_)} orders refunded in {rs['days']} days",
+            out.append(Finding("refund-spike", "critical", cell, f"Cell {cell}: {r} of {n} matured orders refunded",
+                               f"P(refund rate > {thr:.0%}, {rs['multiple']:g}x the package rate) = {p_high:.0%}. "
                                "Check device compatibility, activation and the offer page for this destination.", cell=cell,
+                               data={"refunds": r, "orders": n, "package_rate": round(p_pkg, 4), "p_high": round(p_high, 4),
+                                     "lag_hours": round(lag, 1)},
                                propose={"action": "pause", "campaign_ids": ids, "kind": "performance"} if ids else None))
     return out
 
@@ -236,10 +307,33 @@ def partner_code_collision(ctx: Ctx):
     held = {r["order_id"]: r["status"] for r in ctx.q("select order_id, status from commission_holds")}
     out = []
     for pid, os_ in by.items():
-        open_ = [o for o in os_ if held.get(o["order_id"], "held") == "held"]
+        # v0.3: an order with no hold row is "absent", not held (a hold is never invented)
+        open_ = [o for o in os_ if held.get(o["order_id"], "absent") == "held"]
         if not open_:
             continue
         out.append(Finding("partner-code-collision", "warning", f"partner:{pid}", f"{len(open_)} order(s) claimed by a paid click and partner {pid}",
                            ", ".join(o["order_id"] for o in open_[:10]) + ". Commission held; credit goes to one channel by precedence. "
                            "Block the code on paid landing pages if this repeats.", data={"orders": [o["order_id"] for o in open_]}))
+    return out
+
+
+@register("loss-contract", "Loss contract", feeds=("spend", "orders"), financial=True, action="budget")
+def loss_contract(ctx: Ctx):
+    """Scale steps whose loss went past the reserved risk: stage the rollback to the old budget."""
+    from .. import contracts
+    contracts.settle(ctx)
+    out = []
+    camps = {c["id"]: c for c in ctx.campaigns}
+    for k in ctx.q("select * from loss_contracts where status='breached'"):
+        c = camps.get(k["campaign_id"])
+        if not c or not safety_active(c["status"]) or (c["daily_budget"] or 0) <= k["old_budget"] + 1e-9:
+            ctx.con.execute("update loss_contracts set status='rolled_back' where id=?", (k["id"],))
+            continue
+        out.append(Finding("loss-contract", "critical", f"contract:{k['id']}",
+                           f"Cell {k['cell']}: the scale step lost ${-k['realised']:.2f}, past the ${k['risk_r']:.2f} contract",
+                           f"Predicted median ${k['predicted_p50']:.2f}, 1% shortfall ${k['predicted_es']:.2f}. "
+                           f"Roll {c['name']} back to ${k['old_budget']:.2f}/day.", c["platform"], c["id"], k["cell"],
+                           data={"contract": k["id"], "realised": k["realised"]},
+                           propose={"action": "set_budget", "campaign_ids": [c["id"]], "params": {"daily_budget": k["old_budget"]},
+                                    "kind": "performance"}))
     return out

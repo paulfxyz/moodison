@@ -123,12 +123,15 @@ def p_zero_sales(spend: float, true_cpa: float) -> float:
 
 
 def cpa_decision(k: int, matured_spend: float, total_spend: float, cap: float, *, kill_p=0.95, scale_p=0.90,
-                 scale_min_sales=8, prior_sales=1.0, prior_spend_caps=1.0, financial_stop_caps=2.0) -> dict:
+                 scale_min_sales=8, prior_sales=1.0, prior_spend_caps=1.0, financial_stop_caps=None) -> dict:
     """Kill / wait / scale for one cell, with the probability and the dollars needed for the next decision.
 
     Kill uses matured spend only (clicks old enough for their sales to have arrived) and every sale,
     which errs toward keeping a cell. Scale uses all spend, which errs toward not scaling.
     """
+    if financial_stop_caps is None:      # one source of truth: settings bayes-kill.financial_stop_caps
+        from .config import DEFAULTS
+        financial_stop_caps = DEFAULTS["bayes-kill"]["financial_stop_caps"]
     kw = {"prior_sales": prior_sales, "prior_spend": prior_spend_caps * cap}
     p_above = p_cpa_above(k, matured_spend, cap, **kw)
     p_below_all = 1 - p_cpa_above(k, total_spend, cap, **kw)

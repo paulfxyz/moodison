@@ -157,3 +157,25 @@ def budget_limited(ctx: Ctx):
             out.append(Finding("budget-limited", "info", r["name"] + " (rank)", f"{r['name']} loses {r['lr']:.0%} of searches to ad rank",
                                "A bid or quality problem. Do not raise bids above the affordable CPC.", r["platform"], r["campaign_id"] + ":rank", r["cell"]))
     return out
+
+
+@register("moment-ended", "Moment ended", feeds=(), action="pause")
+def moment_ended(ctx: Ctx):
+    """Cells built for a moment (a holiday, ski week) that has ended: pause their campaigns."""
+    from .. import moments
+    out = []
+    ms = {m["id"]: m for m in moments.all_(ctx.con) if moments.status(m, ctx.today) == "ended"}
+    if not ms:
+        return out
+    for cell, c in ctx.cells.items():
+        m = ms.get(c.get("moment") or "")
+        if not m or m["country"] not in ("*", "", c.get("country") or "") or (c.get("state") or "live") == "retired":
+            continue
+        ids = [x["id"] for x in ctx.campaigns_of(cell)]
+        if not ids:
+            continue
+        out.append(Finding("moment-ended", "warning", cell, f"Cell {cell}: its moment \"{m['label'] or m['id']}\" ended on {m['end']}",
+                           f"{len(ids)} campaign(s) still running for a moment that is over. Pause them; the cell is marked retiring.",
+                           cell=cell, data={"moment": m["id"], "end": m["end"]},
+                           propose={"action": "pause", "campaign_ids": ids, "kind": "performance"}))
+    return out

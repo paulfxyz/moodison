@@ -167,3 +167,25 @@ def geo_leak(ctx: Ctx):
                                f"Intended: {cell['intended_geo']}. Leaks: {where}. Stage an exclusion or use 'presence' location targeting.",
                                c["platform"], cid, c["cell"], data={"leak": round(leak, 2), "total": round(total, 2)}))
     return out
+
+
+@register("negative-mining", "Mined negative keywords", feeds=("search_terms",), action="negative")
+def negative_mining(ctx: Ctx):
+    """Words far more common in wasted searches than in converting ones (log-odds, BH-FDR), as a shared negative list."""
+    from .. import negatives
+    found = negatives.mine(ctx.con, ctx.s, ctx.today)
+    ok = [c for c in found if not c["blocked_by_guard"]]
+    ctx._cache["negative_mining"] = found
+    out = []
+    by: dict = {}
+    for c in ok:
+        by.setdefault(c["platform"], []).append(c)
+    for plat, cs in by.items():
+        cs = cs[: ctx.s["negative-mining"]["top"]]
+        spend = sum(c["waste_spend"] for c in cs)
+        out.append(Finding("negative-mining", "info", f"{plat} shared negatives",
+                           f"{plat}: {len(cs)} phrase negative(s) proposed for a shared list (${spend:.2f} wasted)",
+                           "; ".join(f'"{c["ngram"]}" ({c["waste_clicks"]} wasted clicks, q={c["q"]})' for c in cs)
+                           + ". Each is selected under FDR q=%.2f and never appears in a converting search." % ctx.s["negative-mining"]["q"],
+                           plat, f"shared-negatives:{plat}", data={"ngrams": cs}))
+    return out

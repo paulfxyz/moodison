@@ -35,8 +35,20 @@ Candidates (error <= max_error, enough exposure) are sorted by error, and the la
 whose posterior expected false-discovery proportion, counting decisions already made in the lookback
 window, stays <= q:
     (sum of past errors + sum of prefix errors) / (past count + prefix length) <= q.
-A small hash-chosen holdout of kill candidates is kept at the floor budget to measure false kills.
-A hard money stop overrides everything: `budget_exhausted_caps` caps of matured spend with no ad sale.
+Only executed decisions are charged (`mark_executed`), and the lookback skips today's rows only.
+A small hash-chosen holdout of kill candidates is kept at the floor budget to measure false kills; the hash
+is salted with a 14-day epoch and a cell is held out at most 14 days, so no holdout is permanent.
+A hard money stop overrides everything: `bayes-kill.financial_stop_caps` caps of matured spend with no ad
+sale. It is its own family, "money_stop", and does not use up the kill q.
+
+v0.3 changes (docs/audit-round-3.md)
+------------------------------------
+- k counts matured sales only, like E, so the pooled prior is not pushed up by unmatured sales.
+- Decayed counts are scaled by rho = sum(w^2 spend) / sum(w spend) (variance inflation).
+- Cells with no active campaign are "inactive": they inform the fit but get no kill, scale or money.
+- Scale also needs matured contribution after ads > 0 over `recent_cash_days` (28).
+- Kill cards carry priced regret, E[(a theta - 1)^+] x budget x horizon, and optionally a keep-alive trickle.
+- An unreachable kill line gives dollars_to_next = None instead of a sentinel.
 """
 from __future__ import annotations
 
@@ -46,9 +58,9 @@ import math
 import numpy as np
 
 from . import clock
-from .db import rows, tx
+from .db import one, rows, tx
 
-DIMS = ("package", "country", "network", "angle", "network_angle")
+DIMS = ("package", "country", "network", "angle", "network_angle", "moment")
 _lgamma = np.vectorize(math.lgamma, otypes=[float])
 
 
@@ -115,22 +127,41 @@ def _weights(dates: list[str], today: str, half_life: float) -> np.ndarray:
     return np.power(0.5, np.maximum(ages, 0) / max(half_life, 1e-9))
 
 
+def actionable_cells(ctx) -> set:
+    """Cells a decision can act on: not retired or retiring, and at least one campaign that can still spend.
+    History of every other cell still feeds the pooled fit, but they get no kill or scale (v0.3 fix)."""
+    from .safety import is_active
+    live = {}
+    for c in ctx.campaigns:
+        if c["cell"] and is_active(c["status"]):
+            live[c["cell"]] = True
+    return {c for c, r in ctx.cells.items() if r.get("state") not in ("retired", "retiring") and live.get(c)}
+
+
 def frame(ctx) -> dict:
-    """Per-cell arrays for every cell with a cap and some spend. Reads `cell_day` (incremental facts)."""
+    """Per-cell arrays for every cell with a cap and some spend. Reads `cell_day` (incremental facts).
+
+    Every statistical quantity uses one basis: decayed (half-life) and matured (clicks older than the P90
+    purchase lag). `k_all` (decayed sales on all days) is kept only for the conservative kill posterior.
+    `rho` = sum(w^2 spend) / sum(w spend) on matured days: the variance inflation of decayed counts.
+    """
     from . import facts
     facts.refresh(ctx.con, ctx.s)
     P = ctx.s["pooling"]
+    F = ctx.s["fdr"]
     cells = {c: r for c, r in ctx.cells.items() if r.get("cpa_cap")}
     plat = {}
     for c in ctx.campaigns:
         if c["cell"] and c["cell"] not in plat:
             plat[c["cell"]] = c["platform"] or ""
     matured = ctx.matured_until()
+    recent = clock.add_days(ctx.today, -int(F.get("recent_cash_days", 28)))
     data = rows(ctx.con, "select cell, date, spend, ads_sales, ads_contribution from cell_day")
     ids = sorted({r["cell"] for r in data if r["cell"] in cells and (r["spend"] or 0) > 0})
     n = len(ids)
     ix = {c: i for i, c in enumerate(ids)}
-    f = {k: np.zeros(n) for k in ("E", "E_all", "k", "spend", "matured", "sales", "contrib")}
+    keys = ("E", "E_all", "k", "k_all", "spend", "matured", "sales", "sales_mat", "contrib", "W1", "W2", "profit_dec", "recent_cash")
+    f = {k: np.zeros(n) for k in keys}
     if n:
         keep = [r for r in data if r["cell"] in ix]
         w = _weights([r["date"] for r in keep], ctx.today, P["half_life_days"])
@@ -139,19 +170,27 @@ def frame(ctx) -> dict:
         sa = np.array([r["ads_sales"] or 0 for r in keep], dtype=float)
         co = np.array([r["ads_contribution"] or 0.0 for r in keep])
         mat = np.array([r["date"] <= matured for r in keep])
+        rec = np.array([r["date"] >= recent for r in keep]) & mat
         cap = np.array([cells[c]["cpa_cap"] for c in ids], dtype=float)
         np.add.at(f["E"], ci, np.where(mat, w * sp, 0.0))
         np.add.at(f["E_all"], ci, w * sp)
-        np.add.at(f["k"], ci, w * sa)
+        np.add.at(f["k"], ci, np.where(mat, w * sa, 0.0))          # decayed matured sales: the one basis
+        np.add.at(f["k_all"], ci, w * sa)
         np.add.at(f["spend"], ci, sp)
         np.add.at(f["matured"], ci, np.where(mat, sp, 0.0))
         np.add.at(f["sales"], ci, sa)
+        np.add.at(f["sales_mat"], ci, np.where(mat, sa, 0.0))
         np.add.at(f["contrib"], ci, co)
+        np.add.at(f["W1"], ci, np.where(mat, w * sp, 0.0))
+        np.add.at(f["W2"], ci, np.where(mat, w * w * sp, 0.0))
+        np.add.at(f["profit_dec"], ci, np.where(mat, w * (co - sp), 0.0))
+        np.add.at(f["recent_cash"], ci, np.where(rec, co - sp, 0.0))
         f["E"] /= cap
         f["E_all"] /= cap
         f["cap"] = cap
     else:
         f["cap"] = np.zeros(0)
+    f["rho"] = np.where(f["W1"] > 0, f["W2"] / np.maximum(f["W1"], 1e-12), 1.0)
     levels = {}
     for c in ids:
         r = cells[c]
@@ -162,6 +201,7 @@ def frame(ctx) -> dict:
         levels.setdefault("network", []).append(net)
         levels.setdefault("angle", []).append(ang)
         levels.setdefault("network_angle", []).append(f"{net}|{ang}")
+        levels.setdefault("moment", []).append(r.get("moment") or "")
     f["ids"] = ids
     f["levels"] = {d: np.array(levels.get(d, []), dtype=object) for d in DIMS}
     return f
@@ -256,104 +296,198 @@ def fdr_select(errors: np.ndarray, eligible: np.ndarray, q: float, past_sum: flo
     return sel
 
 
-def _past(con, family: str, today: str, lookback: int, exclude: set) -> tuple[float, int]:
+def _past(con, family: str, today: str, lookback: int) -> tuple[float, int]:
+    """Executed decisions of one family in the lookback window, one per cell (its largest error).
+
+    v0.3: only decisions that were carried out count (a staged pause that nobody approved is not a
+    discovery), and cells that are still live are no longer dropped from the history. Today's rows are
+    excluded because today's candidates are the ones being chosen now. Money stops have their own family
+    ("money_stop") and never use up the statistical error budget.
+    """
     since = clock.add_days(today, -lookback)
-    r = [x for x in rows(con, "select cell, max(error) e from portfolio_decisions where family=? and date>=? and date<?"
-                              " group by cell", (family, since, today)) if x["cell"] not in exclude]
-    return float(sum(x["e"] for x in r)), len(r)
+    r = rows(con, "select cell, max(error) e from portfolio_decisions where family=? and date>=? and date<?"
+                  " and executed_at is not null group by cell", (family, since, today))
+    return float(sum(x["e"] or 0.0 for x in r)), len(r)
 
 
-def in_holdout(cell: str, share: float) -> bool:
-    h = int(hashlib.sha256(f"holdout|{cell}".encode()).hexdigest()[:8], 16) / 2 ** 32
+def _epoch(today: str, days: int) -> int:
+    return clock.parse(today + "T00:00:00+00:00").toordinal() // max(int(days), 1)
+
+
+def in_holdout(cell: str, share: float, today: str | None = None, epoch_days: int = 14) -> bool:
+    """Hash-chosen holdout, re-drawn every `epoch_days` (v0.3: no cell is a holdout forever)."""
+    salt = f"holdout|{cell}|{_epoch(today, epoch_days)}" if today else f"holdout|{cell}"
+    h = int(hashlib.sha256(salt.encode()).hexdigest()[:8], 16) / 2 ** 32
     return h < share
 
 
+def holdout_tenure(con, cell: str, today: str, max_days: int) -> int:
+    """Days since this cell's current holdout run started (0 when it is not in one)."""
+    r = one(con, "select min(date) d from portfolio_decisions where cell=? and family='holdout' and date>=? and date<?",
+            (cell, clock.add_days(today, -2 * max_days), today))
+    if not r or not r["d"]:
+        return 0
+    return (clock.parse(today + "T00:00:00+00:00") - clock.parse(r["d"] + "T00:00:00+00:00")).days
+
+
 def _spend_to_kill(shape, rate, max_err, cap_units_max: float = 50.0) -> np.ndarray:
-    """Extra matured exposure (caps) with no new sale until the kill error falls to max_err."""
+    """Extra matured exposure (caps) with no new sale until the kill error falls to max_err.
+    NaN when even `cap_units_max` caps would not get there (v0.3: no fake sentinel number)."""
     lo = np.zeros(len(shape))
     hi = np.full(len(shape), cap_units_max)
+    reach = (1 - gamma_cdf(1.0, shape, rate + cap_units_max)) <= max_err
     for _ in range(40):
         mid = (lo + hi) / 2
         err = 1 - gamma_cdf(1.0, shape, rate + mid)
         hi = np.where(err <= max_err, mid, hi)
         lo = np.where(err <= max_err, lo, mid)
-    return hi
+    return np.where(reach, hi, np.nan)
+
+
+def expected_regret(shape, rate, a, spend) -> np.ndarray:
+    """Priced regret of a kill: E[(a*theta - 1)^+] * spend, with theta ~ Gamma(shape, rate), a = contribution/cap.
+
+    E[(a theta - 1)^+] = a * m * (1 - P(shape + 1, rate t)) - (1 - P(shape, rate t)),  t = 1/a,  m = shape/rate.
+    It is the profit a kill gives up if the cell was in fact fine, over the forecast spend.
+    """
+    shape, rate, a, spend = (np.asarray(x, dtype=float) for x in (shape, rate, a, spend))
+    out = np.zeros(len(shape))
+    pos = a > 0
+    if pos.any():
+        t = 1.0 / a[pos]
+        m = shape[pos] / rate[pos]
+        v = a[pos] * m * (1 - gamma_p(shape[pos] + 1, rate[pos] * t)) - (1 - gamma_p(shape[pos], rate[pos] * t))
+        out[pos] = np.maximum(v, 0.0) * spend[pos]
+    return out
 
 
 def analyse(ctx) -> dict:
     """Fit the portfolio and decide every cell. Returns {"cells": {cell: decision}, "fit": {...}}."""
     s = ctx.s
     P, F = s["pooling"], s["fdr"]
+    BK = s["bayes-kill"]
+    fs = BK["financial_stop_caps"]
     f = frame(ctx)
     ids = f["ids"]
     if not ids:
         return {"cells": {}, "fit": {"cells": 0}}
-    E, Ea, k, cap = f["E"], f["E_all"], f["k"], f["cap"]
-    fitres = fit(E, k, f["levels"], P)
+    E, Ea, k, cap, rho = f["E"], f["E_all"], f["k"], f["cap"], f["rho"]
+    fitres = fit(E, k, f["levels"], P)                       # matured exposure against matured sales
     mu, kappa = fitres["mu"], fitres["kappa"]
-    shape = kappa + k
-    rate_m = kappa / mu + E
-    rate_a = kappa / mu + Ea
-    kill_err = 1 - gamma_cdf(1.0, shape, rate_m)               # P(theta >= 1): the cell is actually fine
-    kill_err_all = 1 - gamma_cdf(1.0, shape, rate_a)
+    # decayed counts are not exact Poisson counts: scale them by rho (effective sample size)
+    shape = kappa + rho * k                                    # matured basis (scale, allocator, regret)
+    rate = kappa / mu + rho * E
+    shape_k = kappa + rho * f["k_all"]                         # kill: every sale counts (errs toward keeping)
+    rate_k = rate
+    rate_all = kappa / mu + rho * Ea
+    kill_err = 1 - gamma_cdf(1.0, shape_k, rate_k)            # P(theta >= 1): the cell is actually fine
+    kill_err_all = 1 - gamma_cdf(1.0, shape_k, rate_all)
     c = shrunk_contribution(f["contrib"], f["sales"], f["levels"]["package"], P["contribution_pseudo_orders"])
     breakeven = np.where(c > 0, cap / np.maximum(c, 1e-9), np.inf)
     t = (1 + F["scale_hurdle"]) * np.maximum(1.0, breakeven)
-    scale_err = np.where(np.isfinite(t), gamma_cdf(np.where(np.isfinite(t), t, 1.0), shape, rate_a), 1.0)
-    p_below = 1 - gamma_cdf(1.0, shape, rate_a)                # P(CPA < cap) on all spend
-    exhausted = (f["sales"] == 0) & (f["matured"] >= F["budget_exhausted_caps"] * cap)
-    profit = f["contrib"] - f["spend"]
+    scale_err = np.where(np.isfinite(t), gamma_cdf(np.where(np.isfinite(t), t, 1.0), shape, rate), 1.0)
+    p_below = 1 - gamma_cdf(1.0, shape, rate)                 # P(CPA < cap) on the matured basis
+    exhausted = (f["sales"] == 0) & (f["matured"] >= fs * cap)
+    act_set = actionable_cells(ctx)
+    act = np.array([c_ in act_set for c_ in ids], dtype=bool)
     today = ctx.today
-    kill_elig = (kill_err <= F["kill_max_error"]) & (E >= F["kill_min_exposure"]) & ~exhausted
-    ps, pn = _past(ctx.con, "kill", today, F["lookback_days"], set(ids))
+    kill_elig = act & (kill_err <= F["kill_max_error"]) & (E >= F["kill_min_exposure"]) & ~exhausted
+    ps, pn = _past(ctx.con, "kill", today, F["lookback_days"])
     kill_sel = fdr_select(kill_err, kill_elig, F["kill_q"], ps, pn)
-    scale_elig = (scale_err <= F["scale_max_error"]) & (f["sales"] >= F["scale_min_sales"]) & (profit > 0) & ~exhausted
-    ps, pn = _past(ctx.con, "scale", today, F["lookback_days"], set(ids))
+    scale_elig = (act & (scale_err <= F["scale_max_error"]) & (k >= F["scale_min_sales"]) & (f["profit_dec"] > 0)
+                  & (f["recent_cash"] > 0) & ~exhausted)
+    ps, pn = _past(ctx.con, "scale", today, F["lookback_days"])
     scale_sel = fdr_select(scale_err, scale_elig, F["scale_q"], ps, pn)
-    to_kill = _spend_to_kill(shape, rate_m, F["kill_max_error"])
+    to_kill = _spend_to_kill(shape_k, rate_k, F["kill_max_error"])
+    # priced regret of a kill, over the forecast spend at today's budgets
+    budgets: dict = {}
+    from .safety import is_active
+    for cp in ctx.campaigns:
+        if cp["cell"] and is_active(cp["status"]):
+            budgets[cp["cell"]] = budgets.get(cp["cell"], 0.0) + (cp["daily_budget"] or 0.0)
+    horizon = float(BK.get("regret_horizon_days", 14))
+    fspend = np.array([budgets.get(c_, 0.0) * horizon for c_ in ids])
+    regret = expected_regret(shape, rate, np.where(c > 0, c / np.maximum(cap, 1e-9), 0.0), fspend)
+    tr = BK.get("trickle") or {}
+    a_ = np.where(c > 0, c / np.maximum(cap, 1e-9), 0.0)
+    tspend = np.full(len(ids), float(tr.get("daily_budget", 0.5)) * horizon)
+    up = expected_regret(shape, rate, a_, np.ones(len(ids)))            # E[(a theta - 1)^+] per dollar
+    # expected loss of a keep-alive trickle: E[(1 - a theta)^+] = E[(a theta - 1)^+] - (a E[theta] - 1)
+    trickle_loss = np.maximum(up - (a_ * shape / rate - 1.0), 0.0) * tspend
     out = {}
+    hold_n = 0
     for i, cell in enumerate(ids):
+        tk = to_kill[i]
         base = {"sales": int(round(f["sales"][i])), "spend": round(float(f["spend"][i]), 2),
                 "matured_spend": round(float(f["matured"][i]), 2), "cap": float(cap[i]),
                 "cpa": round(float(f["spend"][i] / f["sales"][i]), 2) if f["sales"][i] else None,
                 "p_cpa_above_cap": round(float(1 - kill_err[i]), 4), "p_cpa_below_cap": round(float(p_below[i]), 4),
                 "kill_error": round(float(kill_err[i]), 4), "scale_error": round(float(scale_err[i]), 4),
-                "prior_theta": round(float(mu[i]), 4), "posterior_theta": round(float(shape[i] / rate_m[i]), 4),
+                "prior_theta": round(float(mu[i]), 4), "posterior_theta": round(float(shape[i] / rate[i]), 4),
                 "breakeven_theta": round(float(breakeven[i]), 4) if np.isfinite(breakeven[i]) else None,
-                "shape": round(float(shape[i]), 5), "rate": round(float(rate_a[i]), 5),
-                "contribution_per_sale": round(float(c[i]), 4),
-                "kill_at_spend": round(float((f["matured"][i] / cap[i] + to_kill[i]) * cap[i]), 2) if not kill_sel[i] else
-                round(float(f["matured"][i]), 2), "method": "pooled"}
-        if exhausted[i]:
-            d = dict(decision="budget_exhausted", reason=f"{F['budget_exhausted_caps']:g}x the cap of matured spend with no ad sale",
+                "shape": round(float(shape[i]), 5), "rate": round(float(rate[i]), 5),
+                "rho": round(float(rho[i]), 4), "decayed_sales": round(float(k[i]), 3),
+                "profit_decayed": round(float(f["profit_dec"][i]), 2), "recent_cash": round(float(f["recent_cash"][i]), 2),
+                "profit_lifetime": round(float(f["contrib"][i] - f["spend"][i]), 2),
+                "contribution_per_sale": round(float(c[i]), 4), "actionable": bool(act[i]),
+                "kill_regret": round(float(regret[i]), 2),
+                "kill_at_spend": (None if np.isnan(tk) else round(float((f["matured"][i] / cap[i] + tk) * cap[i]), 2))
+                if not kill_sel[i] else round(float(f["matured"][i]), 2), "method": "pooled"}
+        # the next kill decision needs both a low enough error and the minimum matured exposure
+        gap = max(float(F["kill_min_exposure"]) - float(f["matured"][i] / cap[i]), 0.0)
+        nxt = None if np.isnan(tk) else round(float(max(tk, gap) * cap[i]), 2)
+        if not act[i]:
+            d = dict(decision="inactive", reason="no campaign can spend (paused, removed or retired): history only",
+                     dollars_to_next=None)
+        elif exhausted[i]:
+            d = dict(decision="budget_exhausted", reason=f"{fs:g}x the cap of matured spend with no ad sale",
                      dollars_to_next=0.0)
         elif kill_sel[i]:
-            if kill_sel.sum() >= F["holdout_min_candidates"] and in_holdout(cell, F["holdout_share"]):
+            tenure = holdout_tenure(ctx.con, cell, today, int(F.get("holdout_max_days", 14)))
+            if (kill_sel.sum() >= F["holdout_min_candidates"] and in_holdout(cell, F["holdout_share"], today, F.get("holdout_epoch_days", 14))
+                    and tenure < int(F.get("holdout_max_days", 14))):
                 d = dict(decision="holdout", reason="kill candidate kept at the floor budget to measure false kills",
-                         dollars_to_next=0.0)
+                         dollars_to_next=0.0, holdout_days=tenure)
+                hold_n += 1
             else:
-                d = dict(decision="kill", reason=f"P(cell is fine) = {kill_err[i]:.1%}, selected under portfolio FDR q={F['kill_q']:g}",
-                         dollars_to_next=0.0)
+                why = f"P(cell is fine) = {kill_err[i]:.1%}, selected under portfolio FDR q={F['kill_q']:g}"
+                if tenure:
+                    why += f"; holdout ended after {tenure} days"
+                d = dict(decision="kill", reason=why, dollars_to_next=0.0)
+                d["trickle_loss"] = round(float(trickle_loss[i]), 2)
+                if tr.get("enabled") and trickle_loss[i] < tr.get("max_regret", 2.0) and regret[i] > trickle_loss[i]:
+                    d["trickle"] = {"daily_budget": tr.get("daily_budget", 0.5),
+                                    "why": f"a ${tr.get('daily_budget', 0.5):.2f}/day trickle is expected to lose ${trickle_loss[i]:.2f} over "
+                                           f"{horizon:g} days (under ${tr.get('max_regret', 2.0):.2f}), less than the ${regret[i]:.2f} a full kill may give up"}
         elif scale_sel[i]:
             d = dict(decision="scale", reason=f"P(CPA under {t[i]:.2f}x hurdle fails) = {scale_err[i]:.1%}, under FDR q={F['scale_q']:g}",
                      dollars_to_next=0.0)
         elif kill_err_all[i] <= F["kill_max_error"] and kill_err[i] > F["kill_max_error"]:
-            d = dict(decision="hold", reason="spend reached the kill line but recent clicks have not matured",
-                     dollars_to_next=round(float(to_kill[i] * cap[i]), 2))
+            d = dict(decision="hold", reason="spend reached the kill line but recent clicks have not matured", dollars_to_next=nxt)
         elif kill_elig[i]:
-            d = dict(decision="wait", reason="kill candidate held back by the portfolio false-discovery limit",
-                     dollars_to_next=round(float(to_kill[i] * cap[i]), 2))
+            d = dict(decision="wait", reason="kill candidate held back by the portfolio false-discovery limit", dollars_to_next=nxt)
+        elif nxt is None:
+            d = dict(decision="wait", reason="unresolvable at this budget: no realistic spend reaches a kill decision",
+                     dollars_to_next=None)
         else:
-            d = dict(decision="wait", reason="not enough evidence either way",
-                     dollars_to_next=round(float(to_kill[i] * cap[i]), 2))
-        d["sales_to_scale"] = max(int(F["scale_min_sales"] - f["sales"][i]), 0)
+            d = dict(decision="wait", reason="not enough evidence either way", dollars_to_next=nxt)
+        d["sales_to_scale"] = max(int(math.ceil(F["scale_min_sales"] - k[i])), 0)
         out[cell] = {**base, **d}
-    fitinfo = {"cells": len(ids), "kappa": round(kappa, 3), "base_theta": round(fitres["b0"], 4), "iters": fitres["iters"],
-               "effects": fitres["effects"], "kills": int(kill_sel.sum()), "scales": int(scale_sel.sum()),
-               "exhausted": int(exhausted.sum()),
-               "expected_false_kills": round(float(kill_err[kill_sel].sum()), 3),
-               "expected_false_scales": round(float(scale_err[scale_sel].sum()), 3)}
+    executed_kill = np.array([out[c_]["decision"] == "kill" for c_ in ids], dtype=bool)
+    fitinfo = {"cells": len(ids), "actionable": int(act.sum()), "kappa": round(kappa, 3), "base_theta": round(fitres["b0"], 4),
+               "iters": fitres["iters"], "effects": fitres["effects"], "kills": int(executed_kill.sum()), "holdouts": hold_n,
+               "scales": int(scale_sel.sum()), "exhausted": int((exhausted & act).sum()),
+               "expected_false_kills": round(float(kill_err[executed_kill].sum()), 3),
+               "expected_false_scales": round(float(scale_err[scale_sel].sum()), 3),
+               "holdout_cost": holdout_cost(ctx.con, today, F["lookback_days"])}
     return {"cells": out, "fit": fitinfo}
+
+
+def holdout_cost(con, today: str, lookback: int) -> float:
+    """Spend on holdout cells on the days they were held out: the price of measuring false kills."""
+    r = one(con, "select coalesce(sum(cd.spend), 0) s from portfolio_decisions p join cell_day cd on cd.cell=p.cell and cd.date=p.date"
+                 " where p.family='holdout' and p.date>=?", (clock.add_days(today, -lookback),))
+    return round(float(r["s"] if r else 0.0), 2)
 
 
 def decisions(ctx) -> dict:
@@ -363,8 +497,16 @@ def decisions(ctx) -> dict:
     return ctx._cache["portfolio_full"]["cells"]
 
 
+FAMILY = {"kill": "kill", "budget_exhausted": "money_stop", "scale": "scale", "holdout": "holdout"}
+
+
 def record(con, ctx) -> int:
-    """Store today's kill/scale decisions (for the FDR error budget) and the fitted group effects."""
+    """Store today's candidates (not yet executed) and the fitted group effects.
+
+    A candidate becomes part of the FDR error budget only when `mark_executed` is called for it, which the
+    safety kernel does after the change was applied on the network. Holdouts are recorded too, so their
+    tenure and their cost can be measured.
+    """
     full = ctx._cache.get("portfolio_full")
     if not full:
         return 0
@@ -372,13 +514,30 @@ def record(con, ctx) -> int:
     n = 0
     with tx(con):
         for cell, d in full["cells"].items():
-            fam = {"kill": "kill", "budget_exhausted": "kill", "scale": "scale"}.get(d["decision"])
+            fam = FAMILY.get(d["decision"])
             if fam:
-                err = d["kill_error"] if fam == "kill" else d["scale_error"]
-                con.execute("insert or replace into portfolio_decisions values(?,?,?,?)", (ctx.today, cell, fam, err))
+                err = d["scale_error"] if fam == "scale" else d["kill_error"]
+                con.execute("insert into portfolio_decisions(date, cell, family, error) values(?,?,?,?)"
+                            " on conflict(date, cell, family) do update set error=excluded.error", (ctx.today, cell, fam, err))
                 n += 1
         con.execute("delete from group_effects")
         for dim, lv in (full["fit"].get("effects") or {}).items():
             con.executemany("insert into group_effects(dim, level, effect, fitted_at) values(?,?,?,?)",
                             [(dim, k, v, t) for k, v in lv.items()])
+    try:
+        from . import calibration
+        ctx._cache["calibration"] = calibration.run(con, ctx, full)
+    except Exception:  # noqa: BLE001 - calibration is bookkeeping, never blocks a sweep
+        pass
     return n
+
+
+def mark_executed(con, cell: str, families: tuple, proposal_id: int | None = None) -> int:
+    """Charge the latest candidate decision of a cell to the error budget, once it was carried out."""
+    r = one(con, "select date, family from portfolio_decisions where cell=? and family in (%s) and executed_at is null"
+                 " order by date desc limit 1" % ",".join("?" * len(families)), (cell, *families))
+    if not r:
+        return 0
+    con.execute("update portfolio_decisions set executed_at=?, proposal_id=? where date=? and cell=? and family=?",
+                (clock.iso(), proposal_id, r["date"], cell, r["family"]))
+    return 1

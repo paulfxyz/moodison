@@ -64,7 +64,7 @@ def test_fdr_select_respects_q():
 
 
 def test_budget_exhausted_hard_stop(demo):
-    """A cell with no ad sale after budget_exhausted_caps x its cap is stopped whatever the pooled prior says."""
+    """A cell with no ad sale after bayes-kill.financial_stop_caps x its cap is stopped whatever the pooled prior says."""
     demo.execute("insert into cells(cell, play, country, pack, cpa_cap, daily_cap, window) values('Z9','burn','US','ca4',5,20,'W1')")
     demo.execute("insert into campaigns values('go-Z9','google','nimbus-google','NR_Z9 burn','Z9','active',10,'daily','USD','')")
     from moodison import clock

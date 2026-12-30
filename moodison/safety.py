@@ -307,13 +307,15 @@ def propose(con, adapter: Adapter, *, action: str, campaign_id: str, reason: str
     for o in staged:
         if o["action"] == action and o["kind"] == kind and (o["params"] or "{}") == pj:
             return o
-    if kind == "performance" and any(o["kind"] == "safety" for o in staged):
+    # v0.3: a pause is the strongest stop, so a money-loss pause is never blocked by a staged safety budget cut
+    # (found by the adversary refund-fraud scenario): the pause supersedes the cut instead.
+    if kind == "performance" and action != "pause" and any(o["kind"] == "safety" for o in staged):
         return {"blocked": "a safety change is already staged for this campaign"}
-    if kind == "safety":
+    if kind == "safety" or action == "pause":
         for o in staged:
-            if o["kind"] == "performance":
+            if o["kind"] == "performance" or (action == "pause" and o["action"] == "set_budget"):
                 con.execute("update proposals set status='superseded', result=? where id=? and status='staged'",
-                            ("superseded by a safety change", o["id"]))
+                            ("superseded by a pause" if action == "pause" else "superseded by a safety change", o["id"]))
                 audit(con, actor, "proposal.superseded", str(o["id"]), {"by_check": check_id})
     try:
         before = _state(adapter, campaign_id)
@@ -452,6 +454,7 @@ def approve(con, pid: int, actor: str, adapter: Adapter, auto: bool = False, s: 
             return _finish(con, pid, "approved", actor, f"no executor for {p['action']}: apply by hand", auto)
     except NotSupported as e:
         # a person applies it; the reservation stays until a sync shows the change (or 24 hours pass)
+        _executed(con, p, increase, s)
         return _finish(con, pid, "approved", actor, f"manual: {e}", auto)
     except Exception as e:  # noqa: BLE001
         # The request may or may not have landed (timeouts). Never assume: the reconciler re-reads.
@@ -469,8 +472,30 @@ def approve(con, pid: int, actor: str, adapter: Adapter, auto: bool = False, s: 
             con.execute("update campaigns set status=coalesce(?, status), daily_budget=coalesce(?, daily_budget) where id=?",
                         (expected.get("status"), expected.get("daily_budget"), p["campaign_id"]))
             _release(con, pid)
+        _executed(con, p, increase, s)
     return _finish(con, pid, "applied" if ok else "unverified", actor,
                    res.message + ("; verified" if ok else "; not verified on re-read: check the network"), auto)
+
+
+KILL_CHECKS = ("bayes-kill",)
+
+
+def _executed(con, p: dict, increase: bool, s: dict) -> None:
+    """Bookkeeping after a change was carried out: charge the decision to the FDR error budget (v0.3: only
+    executed decisions count) and open a loss contract for an allocator increase. Never blocks the change."""
+    try:
+        from . import contracts, portfolio
+        c = one(con, "select cell from campaigns where id=?", (p["campaign_id"],)) or {}
+        cell = c.get("cell")
+        if not cell:
+            return
+        if p["check_id"] in KILL_CHECKS and (p["action"] == "pause" or (p["action"] == "set_budget" and not increase)):
+            portfolio.mark_executed(con, cell, ("kill", "money_stop"), p["id"])
+        elif p["check_id"] == "allocator" and increase and p["action"] == "set_budget":
+            portfolio.mark_executed(con, cell, ("scale",), p["id"])
+            contracts.open_contract(con, p, s)
+    except Exception:  # noqa: BLE001 - bookkeeping only
+        pass
 
 
 def reconcile(con, adapter: Adapter, s: dict | None = None) -> dict:
