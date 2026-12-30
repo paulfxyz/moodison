@@ -135,7 +135,8 @@ CREATE TRIGGER IF NOT EXISTS daily_metrics_dirty_d AFTER DELETE ON daily_metrics
   BEGIN INSERT INTO dirty_cell_days SELECT old.cell, old.date WHERE NOT EXISTS(SELECT 1 FROM dirty_cell_days WHERE cell=old.cell AND date=old.date); END;
 
 -- v0.2: portfolio statistics
-CREATE TABLE IF NOT EXISTS portfolio_decisions(date TEXT, cell TEXT, family TEXT, error REAL, PRIMARY KEY(date, cell, family));
+CREATE TABLE IF NOT EXISTS portfolio_decisions(date TEXT, cell TEXT, family TEXT, error REAL, executed_at TEXT, proposal_id INTEGER,
+  PRIMARY KEY(date, cell, family));
 CREATE TABLE IF NOT EXISTS group_effects(dim TEXT, level TEXT, effect REAL, sales REAL, exposure REAL, fitted_at TEXT,
   PRIMARY KEY(dim, level));
 
@@ -160,6 +161,20 @@ CREATE TABLE IF NOT EXISTS decision_groups(id TEXT PRIMARY KEY, created_at TEXT,
   scope TEXT, title TEXT, cells INTEGER, findings INTEGER, dollars REAL, finding_keys TEXT, examples TEXT,
   manifest_hash TEXT, status TEXT DEFAULT 'open', decided_by TEXT, decided_at TEXT, result TEXT);
 
+-- v0.3: moments, calibration, loss contracts, negative mining, simulations, adversary runs
+CREATE TABLE IF NOT EXISTS moments(id TEXT PRIMARY KEY, country TEXT DEFAULT '*', start TEXT NOT NULL, end TEXT NOT NULL,
+  type TEXT DEFAULT 'holiday', label TEXT DEFAULT '', template_id TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS decision_snapshots(date TEXT, cell TEXT, family TEXT, p_fine REAL, decision TEXT, executed INTEGER DEFAULT 0,
+  outcome INTEGER, resolved_at TEXT, PRIMARY KEY(date, cell, family));
+CREATE TABLE IF NOT EXISTS calibration_runs(date TEXT PRIMARY KEY, n INTEGER, brier REAL, log_score REAL, promised_false_kill REAL,
+  realised_false_kill REAL, holdouts INTEGER, table_json TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS loss_contracts(id INTEGER PRIMARY KEY AUTOINCREMENT, proposal_id INTEGER UNIQUE, cell TEXT, campaign_id TEXT,
+  old_budget REAL, new_budget REAL, risk_r REAL, predicted_p50 REAL, predicted_es REAL, start TEXT, until TEXT,
+  status TEXT DEFAULT 'open', realised REAL, receipt TEXT, created_at TEXT, settled_at TEXT);
+CREATE TABLE IF NOT EXISTS negative_proposals(id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT, ngram TEXT, match_type TEXT,
+  waste_clicks INTEGER, waste_spend REAL, conv_clicks INTEGER, log_odds REAL, p REAL, q REAL, campaigns TEXT,
+  status TEXT DEFAULT 'proposed', created_at TEXT, UNIQUE(platform, ngram, match_type));
+
 -- indexes for portfolio-sized sweeps
 CREATE INDEX IF NOT EXISTS daily_metrics_cell ON daily_metrics(cell, date);
 CREATE INDEX IF NOT EXISTS daily_metrics_camp ON daily_metrics(campaign_id, date);
@@ -182,6 +197,8 @@ MIGRATIONS = {
     "order_events": {"fx_rate": "REAL DEFAULT 1.0", "unit_cost": "REAL", "partner_rate": "REAL"},
     "findings": {"dismissed_until": "TEXT", "dismissed_severity": "TEXT"},
     "proposals": {"group_id": "TEXT"},
+    "portfolio_decisions": {"executed_at": "TEXT", "proposal_id": "INTEGER"},
+    "batches": {"moment": "TEXT DEFAULT ''"},
 }
 
 

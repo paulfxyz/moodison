@@ -221,7 +221,9 @@ def portfolio_view(daily_budget: float | None = None, con=Depends(get_con)):
     plan = cellalloc.plan(ctx, float(daily_budget), s)
     fit = {k: v for k, v in full["fit"].items() if k != "mu"}
     cells = [{"cell": k, **{x: v.get(x) for x in ("decision", "spend", "sales", "cap", "cpa", "prior_theta",
-                                                  "posterior_theta", "kill_error", "scale_error", "reason")}} for k, v in sorted(full["cells"].items())]
+                                                  "posterior_theta", "kill_error", "scale_error", "reason", "kill_regret",
+                                                  "trickle", "rho", "recent_cash", "dollars_to_next")}}
+             for k, v in sorted(full["cells"].items())]
     groups = rollup.build(con)
     batches = rows(con, "select id, template_id, state, stage, cells, max_daily, manifest_hash, created_at, approved_by,"
                         " halted from batches order by created_at desc limit 20")
@@ -327,6 +329,77 @@ def run_sweep(con=Depends(get_con), actor: str = OPERATOR):
 @app.get("/api/brief", dependencies=A)
 def get_brief(polish: bool = False, con=Depends(get_con)):
     return brief.build(con, polish=polish)
+
+
+# ---------------------------------------------------------------- v0.3: simulator, calibration, negatives, moments
+def _ctx(con):
+    from .checks.base import Ctx
+    return Ctx(con, load_settings(con))
+
+
+@app.get("/api/simulate", dependencies=A)
+def simulate_get(budget: float | None = None, horizon: int | None = None, paths: int | None = None, seed: int | None = None,
+                 con=Depends(get_con)):
+    """The allocator's plan (for `budget` per day, default today's active budgets) vs the status quo."""
+    from .simulate import simulate
+    return simulate(_ctx(con), budget=budget, horizon=horizon, paths=min(paths or 1000, 5000), seed=seed)
+
+
+@app.post("/api/simulate", dependencies=A)
+def simulate_post(body: dict = Body(...), con=Depends(get_con)):
+    """Body: {"plan": {cell: daily budget}, "horizon": 28, "paths": 1000}. Read-only: nothing is changed."""
+    from .simulate import simulate
+    plan = body.get("plan")
+    if plan is not None and (not isinstance(plan, dict) or any(not isinstance(v, (int, float)) or v < 0 for v in plan.values())):
+        raise HTTPException(400, "plan must be {cell: non-negative daily budget}")
+    return simulate(_ctx(con), plan=plan, budget=body.get("budget"), horizon=body.get("horizon"),
+                    paths=min(int(body.get("paths") or 1000), 5000), seed=body.get("seed"))
+
+
+@app.get("/api/calibration", dependencies=A)
+def calibration_view(con=Depends(get_con)):
+    from .calibration import certificate
+    hist = rows(con, "select date, n, brier, log_score, realised_false_kill, holdouts from calibration_runs order by date desc limit 60")
+    return {"certificate": certificate(con, load_settings(con)), "history": hist}
+
+
+@app.get("/api/negatives", dependencies=A)
+def negatives_view(con=Depends(get_con)):
+    from . import negatives
+    return {"mined": negatives.mine(con, load_settings(con)),
+            "proposals": rows(con, "select * from negative_proposals order by waste_spend desc limit 200")}
+
+
+@app.get("/api/moments", dependencies=A)
+def moments_view(con=Depends(get_con)):
+    from . import moments
+    t = clock.today(load_settings(con)["general"]["timezone"])
+    return [{**m, "status": moments.status(m, t)} for m in moments.all_(con)]
+
+
+@app.post("/api/moments", dependencies=A)
+def moments_add(body: dict = Body(...), con=Depends(get_con), actor: str = OPERATOR):
+    from . import moments
+    try:
+        moments.upsert(con, str(body["id"]), str(body["start"]), str(body["end"]), str(body.get("country") or "*"),
+                       str(body.get("type") or "holiday"), str(body.get("label") or ""), str(body.get("template_id") or ""))
+    except (KeyError, ValueError) as e:
+        raise HTTPException(400, f"bad moment: {e}")
+    safety.audit(con, actor, "moment.saved", str(body["id"]), body)
+    return {"ok": True}
+
+
+@app.get("/api/contracts", dependencies=A)
+def contracts_view(con=Depends(get_con)):
+    from . import contracts
+    return {"contracts": rows(con, "select * from loss_contracts order by id desc limit 100"), "receipts": contracts.receipts(con)}
+
+
+@app.post("/api/adversary", dependencies=A)
+def adversary_run(con=Depends(get_con), actor: str = OPERATOR):
+    """Replay the rules against hostile scenarios in a sandbox copy (never touches this database or a network)."""
+    from . import adversary
+    return adversary.run(con)
 
 
 @app.get("/api/mde", dependencies=A)

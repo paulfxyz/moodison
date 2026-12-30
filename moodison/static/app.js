@@ -73,7 +73,7 @@ const views = {
       <td class="n">${money(c.current)}</td><td class="n"><b>${money(c.recommended)}</b></td><td class="n muted">${money(c.floor)} – ${money(c.ceiling)}</td><td class="n">${c.value_draw.toFixed(2)}</td></tr>`).join("");
     const eff = Object.entries(f.effects || {}).filter(([k]) => k !== "network_angle").map(([dim, lv]) => {
       const items = Object.entries(lv).sort((a, b) => b[1] - a[1]);
-      return `<tr><td>${esc(dim)}</td><td>${items.slice(0, 4).map(([l, v]) => `<span class="chip ${v >= 1.05 ? "ok" : v <= 0.95 ? "bad" : ""}">${esc(l)} ×${v.toFixed(2)}</span>`).join(" ")}</td></tr>`; }).join("");
+      return `<tr><td>${esc(dim)}</td><td>${items.slice(0, 4).map(([l, v]) => `<span class="chip ${v >= 1.05 ? "ok" : v <= 0.95 ? "bad" : ""}">${esc(l || "none")} ×${v.toFixed(2)}</span>`).join(" ")}</td></tr>`; }).join("");
     const jobs = d.jobs.map((j) => `<span class="chip">${esc(j.kind)} ${esc(j.state)}: ${j.n}</span>`).join(" ") || '<span class="muted">empty</span>';
     return `<section class="kpis inner">${strip}</section>
       <h2>Decisions, rolled up</h2><div class="cards">${cards || '<p class="muted">Nothing to decide.</p>'}</div>${over}
@@ -128,7 +128,7 @@ const views = {
     const r = d.cells.map((c) => `<tr><td><b>${esc(c.cell)}</b> <span class="muted">${esc(c.play)}</span></td><td><span class="dec ${esc(c.decision.split(" ")[0])}">${esc(c.decision)}</span>
       <div class="detail">${esc(c.reason)}</div></td><td class="n">${c.sales}</td><td class="n">${money(c.spend)}<div class="detail">${money(c.matured_spend)} matured</div></td>
       <td class="n">${money(c.cap)}</td><td class="n">${pct(c.p_cpa_above_cap)}</td><td class="n">${pct(c.p_cpa_below_cap)}</td>
-      <td class="n">${c.dollars_to_next ? money(c.dollars_to_next) : "–"}</td><td class="n">${c.cpc === null ? "–" : money(c.cpc)} <span class="muted">/ ${money(c.affordable_cpc)}</span></td></tr>`).join("");
+      <td class="n">${c.dollars_to_next === null ? '<span class="muted" title="the kill line is out of reach at this budget">out of reach</span>' : c.dollars_to_next ? money(c.dollars_to_next) : "–"}</td><td class="n">${c.cpc === null ? "–" : money(c.cpc)} <span class="muted">/ ${money(c.affordable_cpc)}</span></td></tr>`).join("");
     const kt = d.kill_table.map((k) => `<td class="n">${k.kill_at_caps}x</td>`).join("");
     return `<h2>Kill, wait or scale</h2><table><tr><th>Cell</th><th>Decision</th><th class="n">Sales</th><th class="n">Spend</th><th class="n">Cap</th>
       <th class="n">P(CPA &gt; cap)</th><th class="n">P(CPA &lt; cap)</th><th class="n">$ to next decision</th><th class="n">CPC / affordable</th></tr>${r}</table>
@@ -147,6 +147,34 @@ const views = {
       at most ${money(d.max_move)} moves this week; ${money(d.exploration_reserve)} kept for exploration. ${esc(d.note)}</p>
       <table><tr><th>Channel</th><th class="n">Orders</th><th class="n">Cost</th><th>P(best)</th><th class="n">P(profitable)</th><th class="n">Profit/$ (80% range)</th>
       <th class="n">Planned</th><th class="n">Recommended</th><th>Advice</th></tr>${r}</table>`;
+  },
+  async whatif() {
+    const [sim, cal, mo, neg] = await Promise.all([api("/api/simulate?paths=600"), api("/api/calibration"), api("/api/moments"), api("/api/negatives")]);
+    const c = cal.certificate;
+    const arm = (n, a) => `<tr><td><b>${n}</b></td><td class="n">${money(a.daily_budget)}/day</td><td class="n">${money(a.contribution.p5)}</td>
+      <td class="n"><b>${money(a.contribution.p50)}</b></td><td class="n">${money(a.contribution.p95)}</td><td class="n">${pct(a.p_cap_breach)}</td><td class="muted">${esc(a.first_cap_hit || "–")}</td></tr>`;
+    const caps = (a) => Object.entries(a.p_by_cap || {}).filter(([, v]) => v > 0).map(([k, v]) => `${esc(k)} ${pct(v)}`).join(" · ") || "none";
+    const simv = sim.error ? `<p class="muted">${esc(sim.error)}</p>` : `<p class="muted">${sim.paths} sampled paths over ${sim.horizon_days} days: sales rates, delivery,
+      overdelivery days, refunds and the ${sim.lag_days_unreported}-day reporting lag. The guard is simulated too: when a plan would cross a cap, it stops spend at the cap.
+      Over a long horizon the lifetime caps are always reached, so read the breakdown below the table.</p>
+      <table><tr><th>Arm</th><th class="n">Budget</th><th class="n">P5</th><th class="n">P50</th><th class="n">P95</th><th class="n">P(guard steps in)</th><th>First cap</th></tr>
+      ${arm("Status quo", sim.status_quo)}${arm("Allocator plan", sim.plan)}</table>
+      <p class="detail">Guard steps in, by cap: status quo ${caps(sim.status_quo)}; plan ${caps(sim.plan)}.</p>
+      <p>P(plan beats status quo) <b>${pct(sim.p_plan_better)}</b> · expected regret of the plan <b>${money(sim.regret_of_plan)}</b> · of staying put <b>${money(sim.regret_of_status_quo)}</b></p>`;
+    const tbl = (c.table || []).map((r) => `<tr><td>${esc(r.bin)}</td><td class="n">${r.n}</td><td class="n">${pct(r.mean_p)}</td><td class="n">${pct(r.observed)}</td></tr>`).join("");
+    const chip = c.status === "within promise" ? "ok" : c.status === "above promise" ? "bad" : "warn";
+    const calv = `<p><span class="chip ${chip}">${esc(c.status)}</span> promised false-kill rate ${pct(c.promised_false_kill)}; realised
+      ${c.realised_false_kill === null ? "–" : pct(c.realised_false_kill)} on ${c.holdouts_resolved} resolved holdout(s)${c.interval_90 ? ` (90%: ${pct(c.interval_90[0])} – ${pct(c.interval_90[1])})` : ""}.</p>
+      <p class="muted">Brier ${c.brier === null ? "–" : c.brier.toFixed(3)} · log score ${c.log_score === null ? "–" : c.log_score.toFixed(3)} on ${c.n} resolved decision(s).</p>
+      <table><tr><th>P(fine) bin</th><th class="n">Cells</th><th class="n">Said</th><th class="n">Turned out fine</th></tr>${tbl || '<tr><td colspan=4 class="muted">Nothing resolved yet: a snapshot resolves after 3 caps of later spend.</td></tr>'}</table>`;
+    const mov = (Array.isArray(mo) ? mo : mo.moments || []).map((m) => `<tr><td><b>${esc(m.label || m.id)}</b> <span class="muted">${esc(m.country)}</span></td><td class="muted">${esc(m.start)} → ${esc(m.end)}</td>
+      <td><span class="chip ${m.status === "live" ? "ok" : m.status === "ended" ? "" : "warn"}">${esc(m.status)}</span></td><td class="muted">${esc(m.template_id || "–")}</td></tr>`).join("");
+    const negv = (neg.mined || []).slice(0, 8).map((n) => `<tr><td><b>${esc(n.ngram)}</b> <span class="muted">${esc(n.platform)}</span></td><td class="n">${n.waste_clicks}</td>
+      <td class="n">${money(n.waste_spend)}</td><td class="n">${n.q.toFixed(3)}</td><td>${n.blocked_by_guard ? `<span class="chip warn">${esc(n.blocked_by_guard)}</span>` : '<span class="chip ok">proposed</span>'}</td></tr>`).join("");
+    return `<div class="grid2" style="margin-top:0"><div><h2>What-if: tomorrow's plan vs today's budgets</h2>${simv}</div>
+      <div><h2>Calibration certificate</h2>${calv}</div></div>
+      <div class="grid2"><div><h2>Moments</h2><table><tr><th>Moment</th><th>Dates</th><th>Status</th><th>Template</th></tr>${mov || '<tr><td colspan=4 class="muted">No moments.</td></tr>'}</table></div>
+      <div><h2>Negative keywords to review</h2><table><tr><th>Phrase</th><th class="n">Wasted clicks</th><th class="n">Spend</th><th class="n">q</th><th>Guard</th></tr>${negv || '<tr><td colspan=5 class="muted">Nothing to propose.</td></tr>'}</table></div></div>`;
   },
   async experiments() {
     const d = await api("/api/experiments");

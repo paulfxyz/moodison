@@ -67,8 +67,14 @@ def seed(con, days: int = 10) -> dict:
         for t in ("cells", "sku_costs", "partners", "campaigns", "snapshots", "daily_metrics", "search_terms", "keywords",
                   "negatives", "geo_spend", "lp_events", "uploads", "checkout_orders", "windows", "channel_caps", "commission_holds",
                   "partner_fees", "campaign_map", "budget_reservations", "network_limits", "ad_accounts", "templates", "factory_cells", "batches", "jobs",
-                  "decision_groups"):
+                  "decision_groups", "moments"):
             con.execute(f"delete from {t}")
+        # demo moments (fictional dates relative to today): one live, one upcoming with a template, one ended
+        con.executemany("insert into moments(id, country, start, end, type, label, template_id) values(?,?,?,?,?,?,?)", [
+            ("holidays", "*", clock.add_days(d0, -10), clock.add_days(d0, 7), "holiday", "Winter holidays", ""),
+            ("ski-week", "*", clock.add_days(d0, 45), clock.add_days(d0, 53), "school-break", "Ski week", "canada-family-winter"),
+            ("autumn-break", "*", clock.add_days(d0, -70), clock.add_days(d0, -62), "school-break", "Autumn break", ""),
+        ])
         con.execute("insert into windows values('W1', ?, ?, 7200)", (clock.add_days(d0, -days + 1), clock.add_days(d0, 20)))
         for ch, cap in (("google", 1500), ("microsoft", 450), ("meta", 600), ("reddit", 550)):
             con.execute("insert into channel_caps values('W1', ?, ?)", (ch, cap))

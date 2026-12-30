@@ -126,6 +126,74 @@ def cmd_write(args):
     print(out if out else "No model available (set RUNWARE_API_KEY, enable llm in settings, or check the daily budget).")
 
 
+def _ctx(con):
+    from .checks import Ctx
+    from .config import load
+    return Ctx(con, load(con))
+
+
+def _usd(x: float) -> str:
+    return f"-${-x:,.2f}" if x < 0 else f"${x:,.2f}"
+
+
+def cmd_simulate(args):
+    from .simulate import simulate
+    con = _con(args)
+    plan = json.loads(Path(args.plan).read_text()) if args.plan else None
+    r = simulate(_ctx(con), plan=plan, budget=args.budget, horizon=args.horizon, paths=args.paths, seed=args.seed)
+    if args.json or "error" in r:
+        _print(r)
+        return
+    for name, k in (("status quo", "status_quo"), ("plan", "plan")):
+        a = r[k]
+        c = a["contribution"]
+        print(f"{name:10s} ${a['daily_budget']:.2f}/day  contribution after ads P5 {_usd(c['p5'])}  P50 {_usd(c['p50'])}  P95 {_usd(c['p95'])}  "
+              f"P(guard steps in) {a['p_cap_breach']:.0%}{'  first: ' + a['first_cap_hit'] if a['first_cap_hit'] else ''}")
+    print(f"P(plan beats status quo) {r['p_plan_better']:.0%}; expected regret of the plan ${r['regret_of_plan']:.2f} "
+          f"over {r['horizon_days']} days ({r['paths']} paths).")
+
+
+def cmd_adversary(args):
+    from . import adversary
+    r = adversary.run(_con(args), only=args.only or None)
+    _print(r) if args.json else print(adversary.report(r))
+    sys.exit(0 if r["held"] == r["of"] or not args.strict else 1)
+
+
+def cmd_negatives(args):
+    from . import negatives
+    from .config import load
+    con = _con(args)
+    found = negatives.mine(con, load(con))
+    if args.json:
+        _print(found)
+        return
+    for c in found:
+        flag = f"  (kept: {c['blocked_by_guard']})" if c["blocked_by_guard"] else ""
+        print(f"{c['platform']:10s} \"{c['ngram']}\"  {c['waste_clicks']} wasted clicks ${c['waste_spend']:.2f}  q={c['q']:.4f}{flag}")
+    if not found:
+        print("no negative passes the FDR test yet")
+
+
+def cmd_moments(args):
+    from . import moments
+    con = _con(args)
+    if args.action == "add":
+        moments.upsert(con, args.id, args.start, args.end, args.country, args.type, args.label or "", args.template or "")
+    from . import clock
+    from .config import load
+    t = clock.today(load(con)["general"]["timezone"])
+    for m in moments.all_(con):
+        print(f"{m['id']:16s} {m['country']:3s} {m['start']} -> {m['end']}  {m['type']:8s} {moments.status(m, t):8s} {m['template_id']}")
+
+
+def cmd_calibration(args):
+    from .calibration import certificate
+    from .config import load
+    con = _con(args)
+    _print(certificate(con, load(con)))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="moodison", description="Contribution-margin-native acquisition OS for small budgets.")
     p.add_argument("--db", help="SQLite file (default: $MOODISON_DB or ./moodison.db)")
@@ -162,6 +230,25 @@ def main(argv=None):
     fa.add_argument("--batch"); fa.add_argument("--hash", default="", help="manifest hash you read, for approve")
     fa.add_argument("--actor", default="cli")
     fa.set_defaults(fn=cmd_factory)
+    si = sub.add_parser("simulate", help="what-if: a plan of daily budgets vs the status quo (P5/P50/P95, guard steps in, regret)")
+    si.add_argument("--plan", help="JSON file {cell: daily budget}; default: the allocator's plan")
+    si.add_argument("--budget", type=float, help="total daily budget for the allocator's plan")
+    si.add_argument("--horizon", type=int); si.add_argument("--paths", type=int); si.add_argument("--seed", type=int)
+    si.add_argument("--json", action="store_true")
+    si.set_defaults(fn=cmd_simulate)
+    ad = sub.add_parser("adversary", help="replay the rules against hostile scenarios in a sandbox copy")
+    ad.add_argument("--only", nargs="*", help="scenario names")
+    ad.add_argument("--json", action="store_true"); ad.add_argument("--strict", action="store_true", help="exit 1 if a scenario breaks")
+    ad.set_defaults(fn=cmd_adversary)
+    ng = sub.add_parser("negatives", help="mined negative keywords (log-odds, BH-FDR)")
+    ng.add_argument("--json", action="store_true")
+    ng.set_defaults(fn=cmd_negatives)
+    mo = sub.add_parser("moments", help="list or add travel moments")
+    mo.add_argument("action", choices=["list", "add"], nargs="?", default="list")
+    mo.add_argument("--id"); mo.add_argument("--start"); mo.add_argument("--end"); mo.add_argument("--country", default="*")
+    mo.add_argument("--type", default="holiday"); mo.add_argument("--label"); mo.add_argument("--template")
+    mo.set_defaults(fn=cmd_moments)
+    sub.add_parser("calibration", help="calibration certificate: realised vs promised false-kill rate").set_defaults(fn=cmd_calibration)
     s = sub.add_parser("serve", help="run the API and dashboard")
     s.add_argument("--host", default="127.0.0.1"); s.add_argument("--port", type=int, default=8080)
     s.add_argument("--sweep-every", type=int, default=0, help="minutes between scheduled sweeps (0 = off)")

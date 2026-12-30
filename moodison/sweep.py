@@ -36,6 +36,11 @@ def run_checks(con, s: dict) -> tuple[list[Finding], dict]:
         portfolio.record(con, ctx)
     except Exception:  # noqa: BLE001 - bookkeeping only
         pass
+    try:
+        from . import negatives
+        negatives.store(con, ctx._cache.get("negative_mining") or [])
+    except Exception:  # noqa: BLE001 - bookkeeping only
+        pass
     return found, status
 
 
@@ -56,6 +61,12 @@ def sweep(con, adapter=None, source: str = "manual") -> dict:
         ledger.sync_holds(con)                     # a bad order row must never stop the money checks
     except Exception as e:  # noqa: BLE001
         err = (err + "; " if err else "") + f"commission holds failed: {type(e).__name__}: {str(e)[:120]}"
+    moments_done = {}
+    try:
+        from . import moments
+        moments_done = moments.run(con, s)      # retire cells of ended moments, draft batches for upcoming ones
+    except Exception as e:  # noqa: BLE001
+        err = (err + "; " if err else "") + f"moments failed: {type(e).__name__}: {str(e)[:120]}"
     found, status = run_checks(con, s)
     t = clock.iso()
     for cid, (st, why) in status.items():
@@ -139,4 +150,4 @@ def sweep(con, adapter=None, source: str = "manual") -> dict:
     con.execute("insert into runs(ts, source, rows, findings, opened, resolved, unknown, error) values(?,?,?,?,?,?,?,?)",
                 (t, source, synced, len(seen), opened, resolved, len(unknown), err))
     return {"findings": len(seen), "opened": opened, "resolved": resolved, "unknown": sorted(unknown),
-            "staged": staged, "applied": applied, "error": err}
+            "staged": staged, "applied": applied, "moments": moments_done, "error": err}
