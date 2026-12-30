@@ -14,9 +14,11 @@ Moodison spends real money on your behalf only when you say so, and it keeps a r
 A check that wants a change stages a **proposal**: the action (`pause`, `resume`, `set_budget`), the campaign, a before/after diff, the reason, and a kind:
 
 - `safety`: pauses and budget cuts from spend-pace, cpc-blowout and exposure-guard. They may run on stale data, since cutting spend is always safe.
-- `performance`: kills and scale-ups from bayes-kill, bayes-scale, contribution-guard, cpc-affordability and refund-spike. They need fresh spend and order feeds.
+- `performance`: kills from bayes-kill, contribution-guard, cpc-affordability and refund-spike, allocator moves, loss-contract rollbacks and moment-ended pauses. They need fresh spend and order feeds.
 
-There is at most one staged proposal per campaign, action, kind and parameters. A safety proposal **supersedes** any staged performance proposal on the same campaign, so a pending +20% scale can never block a cut. Proposals **expire after 30 minutes** (`proposals.expiry_minutes`).
+There is at most one staged proposal per campaign, action, kind and parameters. A safety proposal **supersedes** any staged performance proposal on the same campaign, so a pending scale-up can never block a cut. A pause **supersedes** any staged budget change on the same campaign, whatever its kind (v0.3). Before that, a staged exposure-guard cut could block a refund-spike pause; adversary mode found this ([adversary.md](adversary.md)).
+
+**One writer of target budgets (v0.3).** Only the allocator stages budget increases. bayes-scale is evidence for the allocator and a loss contract for the step; it no longer stages its own +20%, so two increases cannot compound on the same day. Proposals **expire after 30 minutes** (`proposals.expiry_minutes`).
 
 **Learning phase.** For `learning_days` after a factory campaign goes live (from `network_limits`), performance budget changes are blocked, because they would reset the network's learning. Safety cuts and pauses are never blocked.
 
@@ -64,6 +66,17 @@ A budget increase or a resume is blocked when the new worst case, plus held rese
 - the campaign's currency differs from the base currency.
 
 A cut is never blocked by these rules.
+
+## Loss contracts (v0.3)
+
+A scale step is a bet that a good cell stays good at a higher budget. Before you approve one, the card states how much the bet may lose, and afterwards Moodison checks whether it kept its word (`moodison/contracts.py`, settings under `bayes-scale`).
+
+1. **Quote.** For raising a cell from \(b\) to \(b'\) per day for `contract_days` (7) days, draw θ from the cell's posterior (`draws` 4,000, seeded per cell). The extra profit per dollar is \(a\theta - 1\), with \(a\) = contribution per sale / cap. Scale it by the extra spend \((b' - b) \times 7\). The quote gives the median and the expected shortfall at `es_level` (1%), the mean of the worst 1% of draws.
+2. **Reserved risk.** \(R\) = `risk_share` (2%) × the weekly budget of all active cells. The step is inside the contract when \(\text{ES}_{1\%} \ge -R\). When it is not, the quote also gives the largest safe budget.
+3. **Rollback trigger.** Once the step runs, the contract is open. Every sweep, the `loss-contract` check estimates the step's share of matured profit after ads since the start, \((b' - b)/b'\) of the cell's profit. If that falls below \(-R\), the contract is `breached` and a rollback to \(b\) is staged for approval.
+4. **Receipt.** When the contract period has matured, it closes as `kept` or `breached`, with a receipt that puts the predicted median and shortfall next to the realised figure, plus whether the result was inside the prediction band. Receipts are in the brief and at `GET /api/contracts`.
+
+The contract measures Moodison as much as the cell. If receipts often land outside the band, the posterior is overconfident, and the calibration certificate should say the same.
 
 ## Data freshness
 

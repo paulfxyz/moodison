@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "moodison"
-version = "0.2.0"
+version = "0.3.0"
 description = "A SQLite-first, contribution-margin-native acquisition OS for small budgets. Madison's cheerful companion."
 readme = "README.md"
 license = { text = "Apache-2.0" }

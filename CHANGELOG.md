@@ -1,5 +1,48 @@
 # Changelog
 
+## v0.3.0 (2026-12-30)
+
+Honest numbers and hostile days. Built from the third audit by Kimi K3.1 Pro and Qwen4 Max ([docs/audit-round-3.md](docs/audit-round-3.md)). Every fix has a regression test in `tests/test_round3_bugs.py`, and every feature has tests in `tests/test_round3_features.py`.
+
+### Fixed
+
+- Decisions ran on paused or retired cells. They are now `inactive`: used to fit the model, never acted on.
+- Rolling FDR charged the same kill again every day. Only executed decisions are charged, and the lookback skips today only.
+- Hard money stops used up the kill error budget. They are now their own family, `money_stop`.
+- `waterfill` could spend more than the budget when floors did not fit. It returns the best feasible prefix and checks invariants.
+- Exploration could spill past its reserve.
+- Scale mixed time horizons. It uses one decayed, matured basis plus a 28-day recent-cash guard.
+- The pooled prior counted unmatured sales. It now uses matured `k`.
+- Holdouts were permanent and counted never-killed cells. They rotate every 14 days, last at most 14 days and count the executed subset only. Holdout spend is reported as experiment cost.
+- A zero-contribution cell fell back to 1.5 × cap in the allocator. It now gets no money and is listed as skipped, with a reason.
+- `sibling_cut` ignored reserved headroom.
+- Decayed counts were treated as exact Poisson counts. They are now scaled by the variance inflation ρ.
+- Two writers of target budgets could compound to +44% a day. The allocator is the only writer.
+- refund-spike paused on 1 refund in 5 young orders. It now uses a Beta-Binomial against the package rate, on matured orders only. The package rate is shrunk toward the shop rate, and the refund lag is capped at 7 days.
+- partner-code-collision assumed a missing hold row meant a hold. It now reads as `absent`.
+- `_spend_to_kill` returned a sentinel number. It returns `None`, and the card says the kill line is out of reach.
+- `financial_stop_caps` lived in two places. One source: `bayes-kill.financial_stop_caps`.
+- The off-brand list had bare "free". It now has phrases like "free wifi" and "free esim".
+- A staged budget cut could block a pause on the same campaign. A pause now supersedes it (found by adversary mode).
+
+### Added
+
+- Negative-keyword mining (`moodison negatives`, check `negative-mining`).
+- Self-calibration: Brier and log scores, a calibration table and a calibration certificate in the brief (`moodison calibration`).
+- What-if simulator (`moodison simulate`, `POST /api/simulate`), see [docs/simulator.md](docs/simulator.md).
+- Moment calendar (`moodison moments list|add`, check `moment-ended`, drafts 14 days ahead).
+- Priced regret on kill cards and an optional $0.50/day keep-alive trickle.
+- Loss contracts on scale cards, with rollback and receipts (check `loss-contract`, `GET /api/contracts`).
+- Adversary mode (`moodison adversary`, `POST /api/adversary`), see [docs/adversary.md](docs/adversary.md).
+- Dashboard: a What-if tab with the simulator, the calibration certificate, moments and negatives.
+- Roadmap: seven larger ideas from the audit.
+
+### Changed
+
+- 28 checks (was 25). bayes-scale is evidence for the allocator and no longer stages its own budget change.
+- Wait cards show "out of reach" instead of a made-up dollar amount.
+- 182 tests run in CI, plus the slow 50,000-cell benchmark.
+
 ## v0.2.0 (2026-12-30)
 
 Penny campaigns at scale: from 10 cells to 50,000, each at $5 to $50 a day, with people approving and a deterministic safety kernel. Built from the second three-model audit ([docs/audit-round-2.md](docs/audit-round-2.md)).

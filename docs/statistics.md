@@ -114,6 +114,16 @@ E_i = \frac{\text{decayed matured ad spend}_i}{\text{cap}_i}, \qquad k_i = \text
 
 Partner and organic orders do not count in \(k_i\). Both sales and spend are weighted by age with a half-life of `half_life_days` (45), so old evidence fades at the same rate on both sides.
 
+**Matured on both sides (v0.3).** \(k_i\) counts only sales from matured days, the same days that \(E_i\) counts. In v0.2 the fit counted sales from every day but exposure only from matured days, which pushed the pooled prior up. The kill check still sees every sale, including recent ones, because a recent sale is a reason to keep a cell, never a reason to stop it.
+
+**Variance inflation (v0.3).** A decayed count is not an exact Poisson count: a sale with weight 0.5 carries less information than a whole one. Moodison scales both sides by the spend-weighted ratio
+
+\[
+\rho_i = \frac{\sum_d w_d^2\, \text{spend}_d}{\sum_d w_d\, \text{spend}_d} \in (0, 1]
+\]
+
+and uses \(\rho_i k_i\) and \(\rho_i E_i\) in the posterior. The mean is unchanged, the variance is larger, and kills are no longer overconfident on old data.
+
 **Model.**
 
 \[
@@ -135,7 +145,7 @@ where \(\mu_i^{(-g)}\) is the prior mean without the effect being updated. The u
 **Posterior.**
 
 \[
-\theta_i \mid \text{data} \sim \text{Gamma}\!\left(\kappa + k_i,\ \kappa/\mu_i + E_i\right)
+\theta_i \mid \text{data} \sim \text{Gamma}\!\left(\kappa + \rho_i k_i,\ \kappa/\mu_i + \rho_i E_i\right)
 \]
 
 A brand-new cell starts at \(\mu_i\), which is what its package, country, network and angle have shown elsewhere, with the weight of \(\kappa\) sales. A cell with many sales is driven by its own data.
@@ -190,9 +200,17 @@ Candidates are the cells whose error is at most `max_error` and that have enough
 | Hurdle | | 0.15 (15% better than break-even) |
 | Lookback | 28 days | 28 days |
 
-**Hard stop.** `budget_exhausted_caps` (3) caps of matured spend with no ad sale stops a cell regardless of the posterior. This is a money rule, not a statistical one.
+**Actionable cells only (v0.3).** Cells whose campaigns are all paused, removed or retired still inform the fit, but they get decision `inactive`: no kill, no scale and no allocator money.
 
-**Holdout.** When a sweep has at least `holdout_min_candidates` (20) kill candidates, `holdout_share` (5%) of them, chosen by hash, stay at their floor budget instead of being paused. Their later sales measure the real false-kill rate.
+**Counting only what ran (v0.3).** A decision joins the rolling error budget only when it is carried out, by approval or by automation (`portfolio.mark_executed`). The lookback skips today's rows only, so a cell that is decided again tomorrow still carries yesterday's error.
+
+**Hard stop.** `bayes-kill.financial_stop_caps` (3) caps of matured spend with no ad sale stops a cell regardless of the posterior. This is a money rule, not a statistical one, so it is its own family, `money_stop`, and does not use up the kill q. This setting has one home: it used to be duplicated under `fdr`.
+
+**Holdout.** When a sweep has at least `holdout_min_candidates` (20) kill candidates, `holdout_share` (5%) of them stay at their floor budget instead of being paused. Their later sales measure the real false-kill rate. Since v0.3 the hash is salted with a `holdout_epoch_days` (14) epoch, and a cell is held out for at most `holdout_max_days` (14) days before it is decided. No cell is a permanent holdout. Expected false kills count only the kills that were carried out, and holdout spend is reported as the cost of the experiment (`fit.holdout_cost`).
+
+**Scale on one time basis (v0.3).** The scale posterior, the minimum-sales gate and the profit gate all use the same decayed, matured numbers. On top of that there is a recent-cash guard: matured contribution after ads over the last `recent_cash_days` (28) must be above zero. The card shows lifetime and recent profit side by side. A cell that used to win and is losing now does not scale.
+
+**Out of reach.** When a wait cell cannot reach the kill error within 50 caps of more spend, `dollars_to_next` is `None` and the card says "the kill line is out of reach at this budget". In v0.2 this case showed a large sentinel number.
 
 bayes-kill and bayes-scale read these decisions through `Ctx.decide`. With pooling off (or a tiny portfolio) they fall back to the per-cell rules above.
 
@@ -217,19 +235,72 @@ The last term of \(U_i\) applies only to live cells. With the defaults, the floo
 Steps:
 
 1. **Admit** cells with \(v_i > 0\), best first, while their floors fit in 90% of the budget.
-2. **Explore.** Up to `explore_share` (10%) of the budget funds thin cells (exposure under `explore_exposure`, 2 caps) at their floor, ordered by a second, optimistic draw. This is how a new cell gets its first few caps.
+2. **Explore.** Up to `explore_share` (10%) of the budget funds thin cells (exposure under `explore_exposure`, 2 caps) at their floor, ordered by a second, optimistic draw. This is how a new cell gets its first few caps. Since v0.3 this is a hard limit: thin cells funded in step 4 also count as exploration and must fit in what is left of the reserve.
 3. **Water-fill** the admitted cells: \(x_i = \text{clip}(\nu\, w_i, L_i, U_i)\) with \(w_i = \max(v_i, 0) + 10^{-6}\), where \(\nu\) is found by bisection so that \(\sum x_i\) equals the remaining budget.
-4. **Fill floors.** If every admitted cell is at its ceiling, the remaining hopeful cells get their floor, best draw first. A hopeful cell has a positive draw or is still too thin to judge. A cell whose draw says it loses money is never funded this way.
+4. **Fill floors.** If every admitted cell is at its ceiling, the remaining hopeful cells get their floor, best draw first. A hopeful cell has a positive draw or is still too thin to judge (thin cells only inside the exploration reserve). A cell whose draw says it loses money is never funded this way.
 5. **Group caps.** Any network or ad account over its cap is scaled down toward its floors, and the weakest cells are dropped if even the floors do not fit.
 6. **Round** down to whole cents, so the total never exceeds \(B\).
 
-Whatever does not fit is reported as leftover. It is not forced onto cells.
+Whatever does not fit is reported as leftover. It is not forced onto cells. When even the floors of the admitted cells do not fit (\(B < \sum L_i\)), the water-fill funds the best prefix of whole floors that fits, never a partial floor below a network minimum. `check_invariants` re-checks the result after group caps and rounding and raises `AllocationError` if anything is off.
+
+`cellalloc.plan` skips inactive, killed, budget-exhausted and paused cells, and cells with no positive contribution per sale, and lists each in `skipped` with the reason. A cell with no sales yet uses its SKU's contribution before ads, then its package mean, then the portfolio mean. In v0.2 it fell back to 1.5 × its cap, which made a zero-margin cell look profitable. The allocator is the only writer of target budgets. bayes-scale only supplies the evidence.
 
 **Invariants (tested):** no cell above its \(U_i\); every funded cell at its \(L_i\) or above (less than one cent may be lost to rounding); infeasible cells get nothing; the total at or under \(B\), and close to \(B\) when good cells have room; group caps respected.
 
 Each cell gets a role: exploit, explore, floor, idle or infeasible (when \(L_i > U_i\), for example a network minimum above the cell's cap). Moves of at least `stage_threshold` (10%) are staged as proposals. Increases still need a person, and every proposal goes through the safety kernel. The allocator only recommends.
 
 At 50,000 cells a plan takes about 0.3 s (see [scale.md](scale.md)).
+
+## Priced regret and the keep-alive trickle (v0.3)
+
+A kill is a bet that a cell is bad. Each kill card now prices what the bet could cost if the cell is actually fine:
+
+\[
+\text{regret}_i = \mathbb{E}\!\left[(a_i \theta_i - 1)^+\right] \cdot b_i \cdot H, \qquad a_i = c_i / \text{cap}_i
+\]
+
+where \(b_i\) is the cell's daily budget and \(H\) is `bayes-kill.regret_horizon_days` (14). The expectation is exact for a Gamma posterior. This is the profit a full stop is expected to give up.
+
+Optionally (`bayes-kill.trickle.enabled`, off by default), the card can offer a keep-alive trickle instead of a pause: keep the cell running at `daily_budget` ($0.50) to keep learning. The trickle's own expected loss is
+
+\[
+\text{trickle loss}_i = \mathbb{E}\!\left[(1 - a_i \theta_i)^+\right] \cdot \$0.50 \cdot H
+\]
+
+It is offered only when it is under `max_regret` ($2) and smaller than the regret of a full kill. In that case the proposal is a budget cut to the trickle instead of a pause. On the demo, A03 has a kill regret of $1.16 and a $0.50 trickle would lose $3.86, so a plain pause is the better deal and that is what the card proposes.
+
+## Moments (v0.3)
+
+A moment is a dated event such as winter holidays, a ski week or a school break, for one country or all of them (`moments` table: id, country, start, end, type, label, template). It shapes three things:
+
+1. **Pooling.** `moment` is a grouping dimension like package or country (strength 8 pseudo-sales), so a new cell for a moment starts from how the same moment did elsewhere.
+2. **Retirement.** When a moment ends, its cells are marked `retiring`, and the `moment-ended` check stages a pause for their active campaigns. A person still approves it.
+3. **Drafts.** `moments.draft_days_before` (14) days before a moment with a template starts, the nightly run drafts a factory batch for it, restricted to that moment (and its country). The batch waits, paused, for approval like any other.
+
+```bash
+moodison moments list
+moodison moments add --id spring-break --start 2027-03-20 --end 2027-04-04 --country US --template us-students
+```
+
+## Self-calibration (v0.3)
+
+A probability is only useful if it is honest. Every night Moodison checks its own kill probabilities against what happened next (`moodison/calibration.py`, settings under `calibration`):
+
+1. **Snapshot.** For each cell, at most once every 7 days, store P(the cell is fine) and the decision. Daily readings of the same cell are strongly correlated, so a weekly reading keeps one cell from dominating the score.
+2. **Resolve.** A snapshot resolves once the cell has spent `resolve_caps` (3) more caps after it. The outcome is 1 (fine) when sales × cap ≥ spend over that later period, so the realised CPA was at or under the cap.
+3. **Score.** The Brier score \(\frac{1}{n}\sum (p - o)^2\), the mean log score, and a table that bins snapshots by predicted P(fine) next to the observed share that turned out fine.
+
+**Calibration certificate.** Holdouts are kill candidates that kept running, so their outcomes show the real false-kill rate. The certificate compares the share of resolved holdouts that turned out fine with the promised rate (`fdr.kill_q`, 5%), using a 90% Jeffreys interval:
+
+- "not enough holdouts yet" with fewer than `min_resolved` (10);
+- "within promise" when the interval's lower end is at or under 5%;
+- "above promise" otherwise. Treat kills as too eager, and consider raising `kill_min_exposure` or lowering `kill_max_error`.
+
+The certificate is in the morning brief, on the dashboard's What-if tab, and at `GET /api/calibration` and `moodison calibration`.
+
+## What-if simulator (v0.3)
+
+Forward simulation of a budget plan against the status quo over the posterior, with lag, refunds, delivery noise and overdelivery: see [simulator.md](simulator.md).
 
 ## Channel allocator (v0.1)
 

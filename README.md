@@ -4,12 +4,12 @@
 
 <p align="center">
   <a href="https://github.com/paulfxyz/moodison/actions/workflows/tests.yml"><img src="https://github.com/paulfxyz/moodison/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/version-0.2.0-2f9e77" alt="Version 0.2.0">
+  <img src="https://img.shields.io/badge/version-0.3.0-2f9e77" alt="Version 0.3.0">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0 licence"></a>
   <img src="https://img.shields.io/badge/python-3.12-3776AB?logo=python&amp;logoColor=white" alt="Python 3.12">
   <img src="https://img.shields.io/badge/FastAPI-009688?logo=fastapi&amp;logoColor=white" alt="FastAPI">
   <img src="https://img.shields.io/badge/SQLite-003B57?logo=sqlite&amp;logoColor=white" alt="SQLite">
-  <img src="https://img.shields.io/badge/tests-122%20passing-2f9e77" alt="122 tests">
+  <img src="https://img.shields.io/badge/tests-183%20passing-2f9e77" alt="183 tests">
   <img src="https://img.shields.io/badge/benchmark-50%2C000%20cells-f5a623" alt="Benchmarked on 50,000 cells">
   <br>
   <img src="https://img.shields.io/badge/budget-%245%E2%80%9350%20a%20day%20per%20campaign-f5a623" alt="$5 to $50 a day per campaign">
@@ -35,10 +35,10 @@ It is a SQLite-first, contribution-margin-native acquisition OS for small budget
 Moodison and Madison are best friends, not rivals. Madison (by [Zernio](https://zernio.com), Apache-2.0) is the polished agent with a chat, a monitoring page and a large skills library. Moodison borrowed its check catalogue, its approval pattern and its company-brain idea, then went small and money-first. **Zernio and Madison folks: please borrow anything back.** Same licence, no strings, and we would be happy to see any of it upstream.
 
 <p align="center">
-  <img src="docs/img/dashboard.png" alt="The Moodison dashboard on its Portfolio tab: decision groups, a campaign batch awaiting approval and the cell allocator plan, with tabs for findings, approvals, ledger, decisions, allocator, experiments, settings and the audit log" width="100%">
+  <img src="docs/img/dashboard.png" alt="The Moodison dashboard on its Portfolio tab: decision groups, a campaign batch awaiting approval and the cell allocator plan, with tabs for findings, approvals, ledger, decisions, allocator, what-if, experiments, settings and the audit log" width="100%">
 </p>
 
-**Contents:** [Why penny campaigns](#why-penny-campaigns) · [What each friend is good at](#what-each-friend-is-good-at) · [Penny campaigns at scale](#penny-campaigns-at-scale) · [How the factory works](#how-the-factory-works) · [A morning with Moodison](#a-morning-with-moodison) · [How a decision is made](#how-a-decision-is-made) · [Quick start](#quick-start) · [Architecture](#architecture) · [Safety model](#safety-model) · [Checks](#checks) · [FAQ](#faq) · [Roadmap](#roadmap) · [Contributing](#contributing)
+**Contents:** [Why penny campaigns](#why-penny-campaigns) · [What each friend is good at](#what-each-friend-is-good-at) · [Penny campaigns at scale](#penny-campaigns-at-scale) · [New in v0.3](#new-in-v03) · [How the factory works](#how-the-factory-works) · [A morning with Moodison](#a-morning-with-moodison) · [How a decision is made](#how-a-decision-is-made) · [Quick start](#quick-start) · [Architecture](#architecture) · [Safety model](#safety-model) · [Checks](#checks) · [FAQ](#faq) · [Roadmap](#roadmap) · [Contributing](#contributing)
 
 ## Why penny campaigns
 
@@ -68,7 +68,7 @@ What only Moodison tries to do in one small package:
 
 ## Penny campaigns at scale
 
-A penny campaign spends $5 to $50 a day and aims at one narrow slice: one package, one country, one moment, one audience, one language, one creative angle, on one network. One of them proves almost nothing. A few thousand of them, judged together on real order contribution, show which packages, countries, angles and networks pay. Moodison v0.2 is built to run them from 10 cells and $50 a day up to 50,000 cells and millions a day, across Google, Microsoft, Meta, Reddit and TikTok, next to partners and creators.
+A penny campaign spends $5 to $50 a day and aims at one narrow slice: one package, one country, one moment, one audience, one language, one creative angle, on one network. One of them proves almost nothing. A few thousand of them, judged together on real order contribution, show which packages, countries, angles and networks pay. Since v0.2, Moodison is built to run them from 10 cells and $50 a day up to 50,000 cells and millions a day, across Google, Microsoft, Meta, Reddit and TikTok, next to partners and creators.
 
 Running thousands of tiny campaigns changes the problem, so v0.2 adds:
 
@@ -81,6 +81,24 @@ Running thousands of tiny campaigns changes the problem, so v0.2 adds:
 7. **Cheap model help.** Angle ideas, localisation and search-term triage through Runware, with a cache and a cost target per campaign. Models never touch the money logic.
 
 Madison keeps the ads in check; Moodison keeps thousands of tiny ones cheerful (and the margins up).
+
+## New in v0.3
+
+v0.3 is about honest numbers and hostile days. A third audit by two models found 17 bugs (all fixed, each with a test; see [docs/audit-round-3.md](docs/audit-round-3.md)), and these features came out of it:
+
+1. **Negative-keyword mining.** Words and phrases that are far more common in searches that wasted money than in searches that sold: n-gram log-odds, Benjamini-Hochberg FDR at q = 0.1, at least 30 wasted clicks. A phrase that appears in any converting search is never proposed, so "free" in "japan esim 4th line free" stays safe. The proposals form a shared negative list per network for you to review.
+2. **Self-calibration.** Every night Moodison scores its own kill probabilities against what happened next (Brier score, log score and a calibration table). The morning brief carries a **calibration certificate**: the realised false-kill rate on holdouts next to the promised 5%.
+3. **What-if simulator.** `moodison simulate` plays a budget plan forward over 1,000 sampled futures, with conversion lag, refunds, delivery noise and overdelivery days, and the guard in place. It reports P5/P50/P95 contribution, how often the guard has to step in, and the regret of the plan against the status quo ([docs/simulator.md](docs/simulator.md)).
+4. **Moment calendar.** Holidays, ski weeks and school breaks per country. Moments are a pooling dimension, cells retire when their moment ends, and the factory drafts a batch 14 days before a moment starts.
+5. **Priced regret on kill cards.** Each kill says what it may give up if the cell is actually fine. Optionally, when that is more than a $0.50/day keep-alive trickle would lose, the card offers the trickle instead of a pause.
+6. **Loss contracts on scale cards.** Each scale step reserves a stated risk (2% of the weekly budget) and a rollback trigger before it runs. Afterwards a receipt puts what was predicted next to what happened.
+7. **Adversary mode.** `moodison adversary` replays your rules against five hostile days in a sandbox: a webhook replay storm, 40% refund fraud, a partner cannibalising paid clicks, a 6-hour feed outage and 2× overdelivery. It gives a safety score and names the first cap that broke ([docs/adversary.md](docs/adversary.md)). Its first run found a real bug, now fixed.
+
+The dashboard has a new **What-if** tab with the simulator, the calibration certificate, upcoming moments and mined negatives:
+
+<p align="center">
+  <img src="docs/img/whatif.png" alt="The What-if tab: the allocator plan against today's budgets with P5, P50 and P95 contribution, the calibration certificate, the moment calendar and a mined negative keyword" width="100%">
+</p>
 
 ## How the factory works
 
@@ -136,7 +154,7 @@ moodison --db demo.db seed          # synthetic demo: 6 cells, partners, a creat
 moodison --db demo.db sweep         # run every check, stage proposals
 moodison --db demo.db brief         # the morning brief
 moodison --db demo.db serve         # dashboard on http://127.0.0.1:8080
-pytest                              # 122 tests (pytest -m slow adds the 50,000-cell benchmark)
+pytest                              # 182 tests (pytest -m slow adds the 50,000-cell benchmark)
 ```
 
 Other commands:
@@ -150,6 +168,11 @@ moodison write ad-copy brief.txt                            # a writing skill (n
 moodison audit-verify                                       # check the audit log hash chain
 moodison bench --cells 50000 --days 14                      # synthetic portfolio benchmark (own database)
 moodison factory draft|show|approve                         # campaign batches, see above
+moodison simulate [--budget 50 | --plan plan.json]         # what-if: plan vs status quo over 28 days
+moodison adversary [--only overdelivery] [--strict]        # replay the rules against hostile days
+moodison negatives                                         # mined negative keywords, with the guard's reasons
+moodison moments list|add                                  # the moment calendar
+moodison calibration                                       # the calibration certificate
 MOODISON_API_TOKENS="alex:admin:<long token>" \
   moodison serve --host 0.0.0.0 --sweep-every 60            # public host: tokens required
 ```
@@ -185,7 +208,7 @@ All optional. The demo runs with none of them. See `.env.example`.
                                │
               ┌────────────────┼────────────────────┐
               ▼                ▼                    ▼
-        checks/ (25)      stats + portfolio       allocator + cellalloc
+        checks/ (28)      stats + portfolio       allocator + cellalloc
         delivery, search, (pooling, FDR)          (Thompson, floors, caps)
         money, tracking        │                    │
               └──────▶ sweep ◀─┘                    │
@@ -200,13 +223,13 @@ All optional. The demo runs with none of them. See `.env.example`.
    FastAPI + dashboard  MCP (/mcp)     CLI `moodison`   brief + skills (models write words, never numbers)
 ```
 
-One process, one SQLite file, no Postgres, no Node. The code is about 7,000 lines of Python in `moodison/`.
+One process, one SQLite file, no Postgres, no Node. The code is about 8,500 lines of Python in `moodison/`.
 
 | Module | What it does |
 |---|---|
 | `ledger.py` | Order events, attribution with precedence and collision holds, contribution per order, cell and channel rollups |
 | `stats.py` | Gamma-Poisson CPA posteriors, the kill table, Beta conversion rates, sample size and minimum detectable effect |
-| `checks/` | 25 checks in four groups; see [docs/checks.md](docs/checks.md) |
+| `checks/` | 28 checks in four groups; see [docs/checks.md](docs/checks.md) |
 | `safety.py` | Exposure, budget caps, proposals, approval with every guard, kill switch, emergency stop, audit chain |
 | `sweep.py` | Runs the checks, applies hysteresis, stages proposals, records the run |
 | `facts.py` | Incremental `order_facts` and `cell_day`, kept current from change triggers |
@@ -219,6 +242,12 @@ One process, one SQLite file, no Postgres, no Node. The code is about 7,000 line
 | `store.py` | Storage interface, the path to Postgres and ClickHouse |
 | `ai.py` | Angle ideas, localisation and search-term triage, cached, with cost targets per campaign |
 | `bench.py` | The synthetic 50,000-cell benchmark |
+| `negatives.py` | Negative-keyword mining: n-gram log-odds, BH-FDR, the long-tail guard |
+| `calibration.py` | Weekly snapshots, resolution, Brier and log scores, the calibration certificate |
+| `simulate.py` | The what-if simulator |
+| `moments.py` | The moment calendar: retirement and drafts |
+| `contracts.py` | Loss contracts for scale steps, settlement and receipts |
+| `adversary.py` | Adversary mode: hostile scenarios in a sandbox, safety score |
 | `memory.py` | Experiment memory; warns before a test that looks like a past failure |
 | `replay.py` | Replays the kill rules over past data: false pauses, missed losses, profit impact |
 | `brief.py` | The morning brief: cash risked, sources that made contribution, decisions with enough evidence |
@@ -242,16 +271,18 @@ Full detail in [docs/safety.md](docs/safety.md). In short:
 
 ## Checks
 
-Twenty-five checks, ported from Madison's catalogue and scaled to budgets of $5 to $50 a day. Logic, formulas, defaults and actions for each are in [docs/checks.md](docs/checks.md).
+Twenty-eight checks, most ported from Madison's catalogue and scaled to budgets of $5 to $50 a day. Logic, formulas, defaults and actions for each are in [docs/checks.md](docs/checks.md).
 
-- **Delivery:** spend-pace, zero-delivery, status-flip, cpc-blowout, cpc-drift, frequency, budget-limited
-- **Search:** search-term-waste, keyword-waste, negative-conflict, off-brand, term-cpc-outlier, geo-leak
-- **Money:** contribution-guard, exposure-guard, bayes-kill, bayes-scale, cpc-affordability, refund-spike, partner-code-collision
+- **Delivery:** spend-pace, zero-delivery, status-flip, cpc-blowout, cpc-drift, frequency, budget-limited, moment-ended
+- **Search:** search-term-waste, keyword-waste, negative-conflict, off-brand, term-cpc-outlier, geo-leak, negative-mining
+- **Money:** contribution-guard, exposure-guard, bayes-kill, bayes-scale, cpc-affordability, refund-spike, partner-code-collision, loss-contract
 - **Tracking:** data-freshness, funnel-step-drop, click-to-lp-loss, purchase-reconciliation, tracking-break
 
 The statistics behind kill and scale, with the kill table, are in [docs/statistics.md](docs/statistics.md).
 
 ## FAQ
+
+**How do I know the probabilities are honest?** Read the calibration certificate in the brief. It compares the share of held-out kill candidates that turned out fine with the promised 5%. Until enough holdouts have resolved, it says so instead of guessing.
 
 **Does Moodison spend my money by itself?** No. Automation is off by default. When you turn it on, only the checks you name may act, only to cut or pause, and the kill switch beats everything. Budget increases and resumes always need a person.
 
@@ -261,7 +292,7 @@ The statistics behind kill and scale, with the kill table, are in [docs/statisti
 
 **Can I use it for partners and creators without ads?** Yes. The ledger ranks pay-on-sale partners and creators on profit per order on their own or next to ads, and flags orders that two channels claim.
 
-**Is it ready for production?** It is v0.2: the ledger, statistics, checks, safety kernel and factory are tested (122 tests plus a 50,000-cell benchmark), but real campaign creation on live networks is not built yet, and network limits are placeholders. Treat it as a careful co-pilot, not an autopilot.
+**Is it ready for production?** It is v0.3: the ledger, statistics, checks, safety kernel and factory are tested (182 tests plus a 50,000-cell benchmark), adversary mode scores the demo 100/100, but real campaign creation on live networks is not built yet, and network limits are placeholders. Treat it as a careful co-pilot, not an autopilot.
 
 **Why the name?** Madison keeps the ads in check. Her best friend Moodison keeps the mood (and the margins) up. The two o's are eyes; they blink when nobody is looking.
 
@@ -278,7 +309,7 @@ Run `pytest` before opening a pull request. Keep money logic deterministic: mode
 
 ## Roadmap
 
-v0.2.0 adds penny campaigns at scale on top of the v0.1 core. The second audit and what changed are in [docs/audit-round-2.md](docs/audit-round-2.md). Next, in order (detail in [docs/roadmap.md](docs/roadmap.md)):
+v0.3.0 adds honest numbers and hostile days on top of v0.2's penny campaigns at scale. The third audit and what changed are in [docs/audit-round-3.md](docs/audit-round-3.md). Next, in order (detail in [docs/roadmap.md](docs/roadmap.md), which also lists the larger ideas from the audit: geo switchbacks, LTV caps, an angle-embedding GP, mSPRT landing-page tests, auction heat, EVSI exploration and federated private priors):
 
 1. Real campaign creation through Zernio and the direct network APIs (only the demo adapter creates campaigns today).
 2. Network limits checked against each network's docs (the demo values are placeholders).
