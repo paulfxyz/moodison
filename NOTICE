@@ -47,5 +47,15 @@ What changed
   decision replay, MCP endpoint, CLI, synthetic demo data.
 - Models: routed through Runware with a daily budget; model text containing a
   number not present in the rules' text is rejected.
+- New in v0.2: empirical-Bayes pooling across package, country, network and
+  angle; portfolio false-discovery control for kill and scale; a constrained
+  Thompson-sampling cell allocator; a campaign factory (templates, sharding,
+  hash-bound approval, canary release, retirement); a priority job queue;
+  finding roll-ups; incremental facts and a 50,000-cell benchmark.
+- New in v0.3: negative-keyword mining, a calibration certificate, a what-if
+  simulator, a moment calendar, priced regret with an optional trickle budget,
+  loss contracts with rollback, and adversary mode (hostile test scenarios).
 - Not included: Madison's chat, its web app, its skills library beyond the five
   prompts above, and its Postgres schema.
+
+The full list of changes, release by release, is in CHANGELOG.md.
